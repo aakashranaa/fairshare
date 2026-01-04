@@ -1,0 +1,506 @@
+import { useEffect, useState } from 'react';
+import { useParams, Link } from 'react-router-dom';
+import { supabase } from '../lib/supabase';
+import type { Group, Expense, Profile } from '../types';
+import { Plus, UserPlus, Receipt, ArrowLeft, ArrowRight, Trash2, Edit2 } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
+import { simplifyDebts, type SimplifiedDebt } from '../utils/simplify';
+import { ConfirmModal } from '../components/ConfirmModal';
+
+interface GroupMember extends Profile {
+    // Joined table properties
+}
+
+export function GroupDetail() {
+    const { groupId } = useParams<{ groupId: string }>();
+    const { user } = useAuth();
+
+    const [group, setGroup] = useState<Group | null>(null);
+    const [members, setMembers] = useState<GroupMember[]>([]);
+    const [expenses, setExpenses] = useState<Expense[]>([]);
+    const [debts, setDebts] = useState<SimplifiedDebt[]>([]);
+    const [loading, setLoading] = useState(true);
+
+    // Modal states
+    const [showAddMember, setShowAddMember] = useState(false);
+    const [showAddExpense, setShowAddExpense] = useState(false);
+    const [expenseToDelete, setExpenseToDelete] = useState<Expense | null>(null);
+
+    // Form states
+    const [newMemberEmail, setNewMemberEmail] = useState('');
+    const [expenseAmount, setExpenseAmount] = useState('');
+    const [expenseDesc, setExpenseDesc] = useState('');
+    const [editingExpenseId, setEditingExpenseId] = useState<string | null>(null);
+    const [submitting, setSubmitting] = useState(false);
+
+    // Split Selection State
+    const [selectedMemberIds, setSelectedMemberIds] = useState<Set<string>>(new Set());
+
+    // Initialize selection when opening modal or members change
+    useEffect(() => {
+        if (showAddExpense && !editingExpenseId) {
+            setSelectedMemberIds(new Set(members.map(m => m.id)));
+        }
+    }, [showAddExpense, members, editingExpenseId]);
+
+    function toggleMemberSelection(memberId: string) {
+        const newSet = new Set(selectedMemberIds);
+        if (newSet.has(memberId)) {
+            if (newSet.size > 1) newSet.delete(memberId);
+        } else {
+            newSet.add(memberId);
+        }
+        setSelectedMemberIds(newSet);
+    }
+
+    const [searchResults, setSearchResults] = useState<Profile[]>([]);
+
+    async function searchUsers(query: string) {
+        if (query.length < 2) {
+            setSearchResults([]);
+            return;
+        }
+        const { data } = await supabase
+            .from('profiles')
+            .select('*')
+            .or(`email.ilike.%${query}%,full_name.ilike.%${query}%`)
+            .limit(5);
+
+        // Filter out existing members
+        const existingIds = new Set(members.map(m => m.id));
+        const filtered = (data || []).filter((u: Profile) => !existingIds.has(u.id));
+        setSearchResults(filtered);
+    }
+
+    async function addMemberToGroup(userToAdd: Profile) {
+        if (!groupId) return;
+        try {
+            const { error } = await supabase
+                .from('group_members')
+                .insert({ group_id: groupId, user_id: userToAdd.id });
+
+            if (error) throw error;
+
+            setShowAddMember(false);
+            setNewMemberEmail('');
+            setSearchResults([]);
+            fetchGroupDetails();
+        } catch (error) {
+            console.error('Error adding member', error);
+            alert('Failed to add member');
+        }
+    }
+
+    useEffect(() => {
+        if (groupId) {
+            fetchGroupDetails();
+        }
+    }, [groupId]);
+
+    async function fetchGroupDetails() {
+        if (!groupId) return;
+        try {
+            // 1. Fetch Group
+            const { data: groupData, error: groupError } = await supabase
+                .from('groups')
+                .select('*')
+                .eq('id', groupId)
+                .single();
+
+            if (groupError) throw groupError;
+            setGroup(groupData);
+
+            // 2. Fetch Members
+            const { data: memberData, error: memberError } = await supabase
+                .from('group_members')
+                .select('user_id, profiles:user_id (*)')
+                .eq('group_id', groupId);
+
+            if (memberError) throw memberError;
+            const flatMembers = memberData.map((m: any) => m.profiles) as GroupMember[];
+            setMembers(flatMembers);
+
+            // 3. Fetch Expenses
+            const { data: expenseData, error: expenseError } = await supabase
+                .from('expenses')
+                .select('*, profiles:paid_by (full_name)')
+                .eq('group_id', groupId)
+                .order('created_at', { ascending: false });
+
+            if (expenseError) throw expenseError;
+            setExpenses(expenseData || []);
+
+            // 4. Fetch All Splits for this group (needed for simplification logic)
+            // First get all expense IDs
+            const expenseIds = expenseData?.map(e => e.id) || [];
+            if (expenseIds.length > 0) {
+                const { data: splitData, error: splitError } = await supabase
+                    .from('expense_splits')
+                    .select('*')
+                    .in('expense_id', expenseIds);
+
+                if (splitError) throw splitError;
+
+                // Calculate Simplification
+                const simplified = simplifyDebts(expenseData || [], splitData || [], flatMembers);
+                setDebts(simplified);
+            } else {
+                setDebts([]);
+            }
+
+        } catch (error) {
+            console.error('Error fetching group details:', error);
+        } finally {
+            setLoading(false);
+        }
+    }
+
+    async function confirmDeleteExpense() {
+        if (!expenseToDelete) return;
+
+        try {
+            const { error } = await supabase
+                .from('expenses')
+                .delete()
+                .eq('id', expenseToDelete.id);
+
+            if (error) throw error;
+
+            setExpenseToDelete(null);
+            fetchGroupDetails();
+        } catch (error) {
+            console.error('Error deleting expense:', error);
+            alert('Failed to delete expense.');
+        }
+    }
+
+    async function handleEditExpense(expense: Expense) {
+        setEditingExpenseId(expense.id);
+        setExpenseDesc(expense.description);
+        setExpenseAmount(expense.amount.toString());
+
+        const { data: splits } = await supabase.from('expense_splits').select('user_id').eq('expense_id', expense.id);
+        if (splits) {
+            setSelectedMemberIds(new Set(splits.map(s => s.user_id)));
+        } else {
+            setSelectedMemberIds(new Set(members.map(m => m.id)));
+        }
+
+        setShowAddExpense(true);
+    }
+
+    async function handleAddExpense(e: React.FormEvent) {
+        e.preventDefault();
+        if (!user || !groupId || !expenseAmount || !expenseDesc) return;
+        setSubmitting(true);
+
+        const amount = parseFloat(expenseAmount);
+
+        try {
+            let expenseId = editingExpenseId;
+
+            if (editingExpenseId) {
+                // Update existing
+                const { error: updateError } = await supabase
+                    .from('expenses')
+                    .update({
+                        amount: amount,
+                        description: expenseDesc
+                    })
+                    .eq('id', editingExpenseId);
+
+                if (updateError) throw updateError;
+
+                // Delete old splits
+                // Note: In a real app we might want to be smarter here, but deleting and recreating is safe for now
+                await supabase.from('expense_splits').delete().eq('expense_id', editingExpenseId);
+
+            } else {
+                // Create new
+                const { data: expenseData, error: expenseError } = await supabase
+                    .from('expenses')
+                    .insert({
+                        group_id: groupId,
+                        paid_by: user.id,
+                        amount: amount,
+                        description: expenseDesc
+                    })
+                    .select()
+                    .single();
+
+                if (expenseError) throw expenseError;
+                expenseId = expenseData.id;
+            }
+
+            // Create Splits (Common logic)
+            if (!expenseId) throw new Error("No expense ID");
+
+            const participants = members.filter(m => selectedMemberIds.has(m.id));
+            if (participants.length === 0) throw new Error("No participants selected");
+
+            const splitAmount = amount / participants.length;
+
+            const splitsArray = participants.map(m => ({
+                expense_id: expenseId!,
+                user_id: m.id,
+                amount_owed: splitAmount
+            }));
+
+            const { error: splitError } = await supabase
+                .from('expense_splits')
+                .insert(splitsArray);
+
+            if (splitError) throw splitError;
+
+            setExpenseAmount('');
+            setExpenseDesc('');
+            setEditingExpenseId(null);
+            setShowAddExpense(false);
+            fetchGroupDetails();
+
+        } catch (error) {
+            console.error('Error saving expense:', error);
+            alert('Failed to save expense.');
+        } finally {
+            setSubmitting(false);
+        }
+    }
+
+    if (loading) return <div>Loading...</div>;
+    if (!group) return <div>Group not found</div>;
+
+    return (
+        <div>
+            <ConfirmModal
+                isOpen={!!expenseToDelete}
+                title="Delete Expense"
+                message="Are you sure you want to delete this expense? This action cannot be undone."
+                onConfirm={confirmDeleteExpense}
+                onCancel={() => setExpenseToDelete(null)}
+            />
+
+            <Link to="/groups" style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--space-2)', color: 'var(--color-text-muted)', marginBottom: 'var(--space-4)' }}>
+                <ArrowLeft size={16} /> Back to Groups
+            </Link>
+
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 'var(--space-6)', flexWrap: 'wrap', gap: 'var(--space-3)' }}>
+                <h1 className="text-title" style={{ marginRight: 'auto' }}>{group.name}</h1>
+                <div style={{ display: 'flex', gap: 'var(--space-2)' }}>
+                    <button className="btn btn-secondary" onClick={() => setShowAddMember(true)}>
+                        <UserPlus size={18} />
+                        Add Member
+                    </button>
+                    <button className="btn btn-primary" onClick={() => {
+                        setEditingExpenseId(null);
+                        setExpenseAmount('');
+                        setExpenseDesc('');
+                        setShowAddExpense(true);
+                    }}>
+                        <Plus size={18} />
+                        Add Expense
+                    </button>
+                </div>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: 'var(--space-6)' }}>
+                {/* Left Column: Expenses */}
+                <div>
+                    <h2 className="text-title" style={{ fontSize: '1.25rem', marginBottom: 'var(--space-4)' }}>Expenses</h2>
+
+                    {showAddExpense && (
+                        <div className="card animate-fade-in" style={{ marginBottom: 'var(--space-4)' }}>
+                            <h3 style={{ marginBottom: 'var(--space-4)' }}>{editingExpenseId ? 'Edit Expense' : 'Add New Expense'}</h3>
+                            <form onSubmit={handleAddExpense} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-4)' }}>
+                                <div>
+                                    <label style={{ display: 'block', marginBottom: 'var(--space-1)' }}>Description</label>
+                                    <input type="text" className="input" placeholder="e.g. Dinner at Mario's" value={expenseDesc} onChange={e => setExpenseDesc(e.target.value)} autoFocus required />
+                                </div>
+                                <div>
+                                    <label style={{ display: 'block', marginBottom: 'var(--space-1)' }}>Amount</label>
+                                    <input type="number" className="input" placeholder="0.00" step="0.01" value={expenseAmount} onChange={e => setExpenseAmount(e.target.value)} required />
+                                </div>
+
+                                <div>
+                                    <label style={{ display: 'block', marginBottom: 'var(--space-1)' }}>Split with:</label>
+                                    <div style={{ maxHeight: '120px', overflowY: 'auto', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-sm)', padding: 'var(--space-2)', display: 'flex', flexDirection: 'column', gap: 'var(--space-1)' }}>
+                                        <div style={{ fontSize: '0.8rem', color: 'var(--color-primary)', cursor: 'pointer', marginBottom: 'var(--space-1)' }} onClick={() => setSelectedMemberIds(new Set(members.map(m => m.id)))}>Select All</div>
+                                        {members.map(m => (
+                                            <label key={m.id} style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)', cursor: 'pointer', fontSize: '0.9rem' }}>
+                                                <input
+                                                    type="checkbox"
+                                                    checked={selectedMemberIds.has(m.id)}
+                                                    onChange={() => toggleMemberSelection(m.id)}
+                                                    style={{ accentColor: 'var(--color-primary)' }}
+                                                />
+                                                {m.full_name || m.email}
+                                            </label>
+                                        ))}
+                                    </div>
+                                </div>
+
+                                <div style={{ fontSize: '0.875rem', color: 'var(--color-text-muted)' }}>
+                                    Split between {selectedMemberIds.size} people (₹{(parseFloat(expenseAmount || '0') / (selectedMemberIds.size || 1)).toFixed(2)} / person)
+                                </div>
+                                <div style={{ display: 'flex', gap: 'var(--space-2)', marginTop: 'var(--space-2)' }}>
+                                    <button type="submit" className="btn btn-primary" disabled={submitting}>Save</button>
+                                    <button type="button" className="btn btn-secondary" onClick={() => { setShowAddExpense(false); setEditingExpenseId(null); setExpenseAmount(''); setExpenseDesc(''); }}>Cancel</button>
+                                </div>
+                            </form>
+                        </div>
+                    )}
+
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-3)' }}>
+                        {expenses.map(expense => (
+                            <div key={expense.id} className="card" style={{ padding: 'var(--space-4)', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-4)' }}>
+                                    <div style={{ width: 40, height: 40, borderRadius: 'var(--radius-md)', background: 'var(--color-surface-hover)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                                        <Receipt size={20} />
+                                    </div>
+                                    <div>
+                                        <div style={{ fontWeight: 600 }}>{expense.description}</div>
+                                        <div style={{ fontSize: '0.875rem', color: 'var(--color-text-muted)' }}>
+                                            Paid by <span style={{ color: 'var(--color-text-main)' }}>{(expense as any).profiles?.full_name || 'Unknown'}</span>
+                                        </div>
+                                    </div>
+                                </div>
+                                <div style={{ textAlign: 'right', display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 'var(--space-1)' }}>
+                                    <div style={{ fontWeight: 700, fontSize: '1.25rem' }}>₹{expense.amount.toFixed(2)}</div>
+                                    <div style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)' }}>
+                                        {new Date(expense.created_at).toLocaleDateString()}
+                                    </div>
+
+                                    {(user?.id === expense.paid_by || user?.id === group.created_by) && (
+                                        <div style={{ display: 'flex', gap: 'var(--space-2)', marginTop: 'var(--space-1)' }}>
+                                            <button
+                                                onClick={() => handleEditExpense(expense)}
+                                                style={{ color: 'var(--color-text-muted)', padding: '4px' }}
+                                                title="Edit"
+                                            >
+                                                <Edit2 size={14} />
+                                            </button>
+                                            <button
+                                                onClick={() => setExpenseToDelete(expense)}
+                                                style={{ color: 'var(--color-danger)', padding: '4px' }}
+                                                title="Delete"
+                                            >
+                                                <Trash2 size={14} />
+                                            </button>
+                                        </div>
+                                    )}
+                                </div>
+                            </div>
+                        ))}
+                        {expenses.length === 0 && !showAddExpense && (
+                            <div style={{ textAlign: 'center', padding: 'var(--space-8)', color: 'var(--color-text-muted)', border: '1px dashed var(--color-border)', borderRadius: 'var(--radius-lg)' }}>
+                                No expenses yet. Add one!
+                            </div>
+                        )}
+                    </div>
+                </div>
+
+                {/* Right Column (Becomes Below on Mobile): Members & Suggested Settlements */}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-6)' }}>
+
+                    {/* Suggested Settlements Block */}
+                    <div className="card" style={{ border: '2px solid var(--color-primary-light)' }}>
+                        <h2 className="text-title" style={{ fontSize: '1.1rem', marginBottom: 'var(--space-4)', color: 'var(--color-primary)' }}>Suggested Settlements</h2>
+
+                        {debts.length === 0 ? (
+                            <div style={{ fontSize: '0.9rem', color: 'var(--color-text-muted)' }}>No debts to settle.</div>
+                        ) : (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-3)' }}>
+                                {debts.map((debt, i) => (
+                                    <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)', fontSize: '0.9rem' }}>
+                                        <div style={{ fontWeight: 600 }}>{debt.fromUser.full_name || 'Unknown'}</div>
+                                        <div style={{ color: 'var(--color-text-muted)' }}>pays</div>
+                                        <div style={{ fontWeight: 600 }}>{debt.toUser.full_name || 'Unknown'}</div>
+                                        <ArrowRight size={16} color="var(--color-primary)" />
+                                        <div style={{ fontWeight: 700, color: 'var(--color-text-main)' }}>₹{debt.amount.toFixed(2)}</div>
+                                    </div>
+                                ))}
+                            </div>
+                        )}
+                    </div>
+
+                    {/* Members Block */}
+                    <div className="card">
+                        <h2 className="text-title" style={{ fontSize: '1.1rem', marginBottom: 'var(--space-4)' }}>Members ({members.length})</h2>
+
+                        {showAddMember && (
+                            <div style={{ marginBottom: 'var(--space-4)', position: 'relative' }}>
+                                <div style={{ display: 'flex', gap: 'var(--space-2)' }}>
+                                    <input
+                                        type="text"
+                                        className="input"
+                                        placeholder="Search name or email..."
+                                        value={newMemberEmail}
+                                        onChange={e => {
+                                            setNewMemberEmail(e.target.value);
+                                            searchUsers(e.target.value);
+                                        }}
+                                        autoFocus
+                                    />
+                                    <button type="button" className="btn btn-secondary" onClick={() => { setShowAddMember(false); setSearchResults([]); setNewMemberEmail(''); }}>Cancel</button>
+                                </div>
+
+                                {searchResults.length > 0 && (
+                                    <div className="card" style={{
+                                        position: 'absolute',
+                                        top: '100%',
+                                        left: 0,
+                                        right: 0,
+                                        zIndex: 50,
+                                        marginTop: 'var(--space-2)',
+                                        maxHeight: '200px',
+                                        overflowY: 'auto',
+                                        boxShadow: '0 10px 25px -5px rgba(0, 0, 0, 0.1), 0 8px 10px -6px rgba(0, 0, 0, 0.1)', // stronger shadow
+                                        border: '1px solid var(--color-border)',
+                                        backgroundColor: '#ffffff', // Explicit white
+                                        padding: 0
+                                    }}>
+                                        {searchResults.map(user => (
+                                            <div
+                                                key={user.id}
+                                                onClick={() => addMemberToGroup(user)}
+                                                style={{
+                                                    padding: 'var(--space-3)',
+                                                    cursor: 'pointer',
+                                                    borderBottom: '1px solid var(--color-border)',
+                                                    display: 'flex', alignItems: 'center', gap: 'var(--space-2)'
+                                                }}
+                                                onMouseEnter={(e) => e.currentTarget.style.backgroundColor = 'var(--color-surface-hover)'}
+                                                onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'transparent'}
+                                            >
+                                                <div style={{ width: 24, height: 24, borderRadius: 'var(--radius-full)', background: 'var(--color-primary)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'white', fontSize: '0.7rem' }}>
+                                                    {user.full_name?.charAt(0) || user.email?.charAt(0) || '?'}
+                                                </div>
+                                                <div>
+                                                    <div style={{ fontSize: '0.9rem', fontWeight: 500, color: 'var(--color-text-main)' }}>{user.full_name}</div>
+                                                    <div style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)' }}>{user.email}</div>
+                                                </div>
+                                            </div>
+                                        ))}
+                                    </div>
+                                )}
+                            </div>
+                        )}
+
+                        <ul style={{ listStyle: 'none', display: 'flex', flexDirection: 'column', gap: 'var(--space-2)' }}>
+                            {members.map(member => (
+                                <li key={member.id} style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)' }}>
+                                    <div style={{ width: 32, height: 32, borderRadius: 'var(--radius-full)', background: 'var(--color-primary)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'white', fontSize: '0.8rem' }}>
+                                        {member.full_name?.charAt(0) || member.email?.charAt(0) || '?'}
+                                    </div>
+                                    <div style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                        <div style={{ fontSize: '0.9rem', fontWeight: 500 }}>{member.full_name || 'No Name'}</div>
+                                        <div style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)' }}>{member.email}</div>
+                                    </div>
+                                </li>
+                            ))}
+                        </ul>
+                    </div>
+                </div>
+            </div>
+        </div>
+    );
+}

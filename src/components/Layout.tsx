@@ -1,0 +1,95 @@
+import { Outlet, Link, useLocation } from 'react-router-dom';
+import { LayoutDashboard, Users, CreditCard, LogOut, Receipt, User } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
+import { Logo } from './Logo';
+import { useState } from 'react';
+
+export function Layout() {
+    const { user, signOut } = useAuth();
+    const location = useLocation();
+    const [showProfileMenu, setShowProfileMenu] = useState(false);
+
+    const navItems = [
+        { icon: LayoutDashboard, label: 'Dashboard', path: '/' },
+        { icon: Users, label: 'Groups', path: '/groups' },
+        { icon: Receipt, label: 'Expenses', path: '/expenses' },
+        { icon: CreditCard, label: 'Activity', path: '/activity' },
+    ];
+
+    return (
+        <div className="app-layout">
+            {/* Mobile Top Header (Visible only on mobile) */}
+            <header className="mobile-header">
+                <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)' }}>
+                    <Logo size={28} />
+                    <h1 className="text-title" style={{ fontSize: '1.2rem' }}>FairShare</h1>
+                </div>
+                <div style={{ position: 'relative' }}>
+                    <button
+                        onClick={() => setShowProfileMenu(!showProfileMenu)}
+                        style={{ width: 36, height: 36, borderRadius: 'var(--radius-full)', background: 'var(--color-surface-hover)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--color-primary)' }}
+                    >
+                        <User size={20} />
+                    </button>
+                    {showProfileMenu && (
+                        <div className="card animate-scale-in" style={{ position: 'absolute', top: '100%', right: 0, marginTop: 'var(--space-2)', padding: 'var(--space-2)', minWidth: '150px', zIndex: 100 }}>
+                            <div style={{ padding: 'var(--space-2)', borderBottom: '1px solid var(--color-border)', marginBottom: 'var(--space-2)', fontSize: '0.8rem', color: 'var(--color-text-muted)', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                {user?.email}
+                            </div>
+                            <button onClick={signOut} className="btn btn-secondary" style={{ width: '100%', justifyContent: 'flex-start', color: 'var(--color-danger)', borderColor: 'transparent' }}>
+                                <LogOut size={16} />
+                                Sign Out
+                            </button>
+                        </div>
+                    )}
+                </div>
+            </header>
+
+            {/* Main Sidebar (Desktop) / Bottom Nav (Mobile) */}
+            <aside className="sidebar">
+                {/* Desktop Header Content */}
+                <div className="desktop-only" style={{ marginBottom: 'var(--space-8)', display: 'flex', alignItems: 'center', gap: 'var(--space-3)' }}>
+                    <Logo size={40} />
+                    <h1 className="text-title" style={{ fontSize: '1.5rem', color: 'var(--color-text-main)' }}>FairShare</h1>
+                </div>
+
+                <nav>
+                    {navItems.map((item) => {
+                        const isActive = location.pathname === item.path;
+                        return (
+                            <Link
+                                key={item.path}
+                                to={item.path}
+                                className={`nav-item ${isActive ? 'active' : ''}`}
+                            >
+                                <item.icon size={20} className="nav-icon" />
+                                <span className="nav-label">{item.label}</span>
+                            </Link>
+                        );
+                    })}
+                </nav>
+
+                <div className="desktop-only" style={{ marginTop: 'auto' }}>
+                    <div style={{ padding: 'var(--space-3)', marginBottom: 'var(--space-2)', borderTop: '1px solid var(--color-border)', fontSize: '0.8rem', color: 'var(--color-text-muted)' }}>
+                        {user?.email}
+                    </div>
+                    <button
+                        onClick={signOut}
+                        className="btn btn-secondary"
+                        style={{ width: '100%', justifyContent: 'flex-start' }}
+                    >
+                        <LogOut size={20} />
+                        Sign Out
+                    </button>
+                </div>
+            </aside>
+
+            {/* Main Content */}
+            <main className="main-content">
+                <div className="container animate-fade-in">
+                    <Outlet />
+                </div>
+            </main>
+        </div>
+    );
+}
