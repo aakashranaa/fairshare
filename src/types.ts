@@ -18,6 +18,7 @@ export interface Expense {
     paid_by: string;
     amount: number;
     description: string;
+    is_settlement?: boolean;
     created_at: string;
 }
 

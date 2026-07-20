@@ -32,6 +32,7 @@ export function GroupDetail() {
     const [expenseDesc, setExpenseDesc] = useState('');
     const [editingExpenseId, setEditingExpenseId] = useState<string | null>(null);
     const [submitting, setSubmitting] = useState(false);
+    const [settlingTo, setSettlingTo] = useState<string | null>(null);
 
     // Split Selection State
     const [selectedMemberIds, setSelectedMemberIds] = useState<Set<string>>(new Set());
@@ -238,19 +239,32 @@ export function GroupDetail() {
             const participants = members.filter(m => selectedMemberIds.has(m.id));
             if (participants.length === 0) throw new Error("No participants selected");
 
-            const splitAmount = amount / participants.length;
+            // Split in paise so the shares sum EXACTLY to the amount. The base
+            // share is floored; the leftover paise are handed to the first few
+            // participants (e.g. ₹100/3 → 33.34, 33.33, 33.33 = 100.00).
+            const totalPaise = Math.round(amount * 100);
+            const n = participants.length;
+            const basePaise = Math.floor(totalPaise / n);
+            const remainder = totalPaise - basePaise * n;
 
-            const splitsArray = participants.map(m => ({
+            const splitsArray = participants.map((m, idx) => ({
                 expense_id: expenseId!,
                 user_id: m.id,
-                amount_owed: splitAmount
+                amount_owed: (basePaise + (idx < remainder ? 1 : 0)) / 100
             }));
 
             const { error: splitError } = await supabase
                 .from('expense_splits')
                 .insert(splitsArray);
 
-            if (splitError) throw splitError;
+            if (splitError) {
+                // Roll back an orphan expense so balances don't silently skew
+                // (a new expense with no splits credits the payer with no debits).
+                if (!editingExpenseId && expenseId) {
+                    await supabase.from('expenses').delete().eq('id', expenseId);
+                }
+                throw splitError;
+            }
 
             setExpenseAmount('');
             setExpenseDesc('');
@@ -266,8 +280,47 @@ export function GroupDetail() {
         }
     }
 
+    // Record that YOU paid off a debt (cash/UPI outside the app). Modelled as a
+    // settlement expense: you (debtor) "pay" the amount, split fully onto the
+    // creditor — which cancels the debt in the balance math. RLS only lets the
+    // debtor (paid_by = you) record it.
+    async function recordSettlement(debt: SimplifiedDebt) {
+        if (!user || !groupId || debt.fromUser.id !== user.id) return;
+        setSettlingTo(debt.toUser.id);
+        try {
+            const { data: exp, error: expErr } = await supabase
+                .from('expenses')
+                .insert({
+                    group_id: groupId,
+                    paid_by: user.id,
+                    amount: debt.amount,
+                    description: `Settlement to ${debt.toUser.full_name || 'member'}`,
+                    is_settlement: true,
+                })
+                .select()
+                .single();
+            if (expErr) throw expErr;
+
+            const { error: splitErr } = await supabase
+                .from('expense_splits')
+                .insert({ expense_id: exp.id, user_id: debt.toUser.id, amount_owed: debt.amount });
+            if (splitErr) {
+                await supabase.from('expenses').delete().eq('id', exp.id);
+                throw splitErr;
+            }
+            fetchGroupDetails();
+        } catch (error) {
+            console.error('Error recording settlement:', error);
+            alert('Failed to record settlement.');
+        } finally {
+            setSettlingTo(null);
+        }
+    }
+
     if (loading) return <div>Loading...</div>;
     if (!group) return <div>Group not found</div>;
+
+    const visibleExpenses = expenses.filter(e => !e.is_settlement);
 
     return (
         <div>
@@ -286,10 +339,12 @@ export function GroupDetail() {
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 'var(--space-6)', flexWrap: 'wrap', gap: 'var(--space-3)' }}>
                 <h1 className="text-title" style={{ marginRight: 'auto' }}>{group.name}</h1>
                 <div style={{ display: 'flex', gap: 'var(--space-2)' }}>
-                    <button className="btn btn-secondary" onClick={() => setShowAddMember(true)}>
-                        <UserPlus size={18} />
-                        Add Member
-                    </button>
+                    {group.created_by === user?.id && (
+                        <button className="btn btn-secondary" onClick={() => setShowAddMember(true)}>
+                            <UserPlus size={18} />
+                            Add Member
+                        </button>
+                    )}
                     <button className="btn btn-primary" onClick={() => {
                         setEditingExpenseId(null);
                         setExpenseAmount('');
@@ -317,7 +372,7 @@ export function GroupDetail() {
                                 </div>
                                 <div>
                                     <label style={{ display: 'block', marginBottom: 'var(--space-1)' }}>Amount</label>
-                                    <input type="number" className="input" placeholder="0.00" step="0.01" value={expenseAmount} onChange={e => setExpenseAmount(e.target.value)} required />
+                                    <input type="number" className="input" placeholder="0.00" step="0.01" min="0" value={expenseAmount} onChange={e => setExpenseAmount(e.target.value)} required />
                                 </div>
 
                                 <div>
@@ -350,7 +405,7 @@ export function GroupDetail() {
                     )}
 
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-3)' }}>
-                        {expenses.map(expense => (
+                        {visibleExpenses.map(expense => (
                             <div key={expense.id} className="card" style={{ padding: 'var(--space-4)', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                                 <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-4)' }}>
                                     <div style={{ width: 40, height: 40, borderRadius: 'var(--radius-md)', background: 'var(--color-surface-hover)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
@@ -390,7 +445,7 @@ export function GroupDetail() {
                                 </div>
                             </div>
                         ))}
-                        {expenses.length === 0 && !showAddExpense && (
+                        {visibleExpenses.length === 0 && !showAddExpense && (
                             <div style={{ textAlign: 'center', padding: 'var(--space-8)', color: 'var(--color-text-muted)', border: '1px dashed var(--color-border)', borderRadius: 'var(--radius-lg)' }}>
                                 No expenses yet. Add one!
                             </div>
@@ -409,15 +464,31 @@ export function GroupDetail() {
                             <div style={{ fontSize: '0.9rem', color: 'var(--color-text-muted)' }}>No debts to settle.</div>
                         ) : (
                             <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-3)' }}>
-                                {debts.map((debt, i) => (
-                                    <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)', fontSize: '0.9rem' }}>
-                                        <div style={{ fontWeight: 600 }}>{debt.fromUser.full_name || 'Unknown'}</div>
-                                        <div style={{ color: 'var(--color-text-muted)' }}>pays</div>
-                                        <div style={{ fontWeight: 600 }}>{debt.toUser.full_name || 'Unknown'}</div>
-                                        <ArrowRight size={16} color="var(--color-primary)" />
-                                        <div style={{ fontWeight: 700, color: 'var(--color-text-main)' }}>₹{debt.amount.toFixed(2)}</div>
-                                    </div>
-                                ))}
+                                {debts.map((debt, i) => {
+                                    const isMyDebt = debt.fromUser.id === user?.id;
+                                    const iAmOwed = debt.toUser.id === user?.id;
+                                    return (
+                                        <div key={i} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 'var(--space-2)', fontSize: '0.9rem', flexWrap: 'wrap' }}>
+                                            <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)', flexWrap: 'wrap' }}>
+                                                <div style={{ fontWeight: 600 }}>{isMyDebt ? 'You' : (debt.fromUser.full_name || 'Unknown')}</div>
+                                                <div style={{ color: 'var(--color-text-muted)' }}>{isMyDebt ? 'pay' : 'pays'}</div>
+                                                <div style={{ fontWeight: 600 }}>{iAmOwed ? 'you' : (debt.toUser.full_name || 'Unknown')}</div>
+                                                <ArrowRight size={16} color="var(--color-primary)" />
+                                                <div style={{ fontWeight: 700, color: 'var(--color-text-main)' }}>₹{debt.amount.toFixed(2)}</div>
+                                            </div>
+                                            {isMyDebt && (
+                                                <button
+                                                    className="btn btn-secondary"
+                                                    style={{ padding: '4px 12px', fontSize: '0.8rem' }}
+                                                    disabled={settlingTo === debt.toUser.id}
+                                                    onClick={() => recordSettlement(debt)}
+                                                >
+                                                    {settlingTo === debt.toUser.id ? 'Settling…' : 'Settle up'}
+                                                </button>
+                                            )}
+                                        </div>
+                                    );
+                                })}
                             </div>
                         )}
                     </div>
