@@ -174,13 +174,16 @@ export function Groups() {
             )}
 
             {groups.length === 0 ? (
-                <div style={{ textAlign: 'center', padding: 'var(--space-12)', color: 'var(--color-text-muted)' }}>
-                    <Users size={48} style={{ marginBottom: 'var(--space-4)', opacity: 0.5 }} />
-                    <p>You haven't joined any groups yet.</p>
-                    <p>Create one above to get started!</p>
+                <div className="empty-cute animate-fade-in">
+                    <div className="emoji">🧾</div>
+                    <h3>No groups yet</h3>
+                    <p>Start one for your trip, flat, or dinner crew —<br/>then add your friends and split away. 🎉</p>
+                    <button className="btn btn-primary" style={{ marginTop: 'var(--space-4)' }} onClick={openCreateModal}>
+                        <Plus size={18} /> Create your first group
+                    </button>
                 </div>
             ) : (
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: 'var(--space-4)' }}>
+                <div className="stagger" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: 'var(--space-4)' }}>
                     {groups.map((group) => (
                         <div
                             key={group.id}

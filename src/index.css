@@ -318,3 +318,84 @@ button {
     /* Space for bottom nav */
   }
 }
+/* ============================================================
+   ✨ GLOW-UP LAYER — richer theme, delight & motion (2026)
+   ============================================================ */
+:root {
+  --grad-primary: linear-gradient(135deg, #6366f1 0%, #8b5cf6 50%, #ec4899 100%);
+  --grad-mint: linear-gradient(135deg, #10b981 0%, #0ea5e9 100%);
+  --ease-bounce: cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+/* living, gently-shifting background */
+body {
+  background:
+    radial-gradient(1000px 600px at 8% -5%, rgba(139,92,246,.14), transparent 55%),
+    radial-gradient(900px 600px at 100% 0%, rgba(236,72,153,.10), transparent 50%),
+    radial-gradient(800px 700px at 50% 110%, rgba(14,165,233,.10), transparent 55%),
+    linear-gradient(135deg, #eef2ff 0%, #f5f3ff 100%);
+  background-attachment: fixed;
+}
+::selection { background: rgba(139,92,246,.22); }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: rgba(99,102,241,.35); border-radius: 9px; border: 2px solid transparent; background-clip: padding-box; }
+::-webkit-scrollbar-thumb:hover { background: rgba(99,102,241,.55); background-clip: padding-box; }
+
+/* gradient brand text */
+.brand-gradient, .logo-text {
+  background: var(--grad-primary);
+  -webkit-background-clip: text; background-clip: text;
+  -webkit-text-fill-color: transparent;
+  background-size: 200% auto; animation: shimmerText 6s linear infinite;
+}
+@keyframes shimmerText { to { background-position: 200% center; } }
+
+/* punchier primary button + universal press feedback */
+.btn-primary { background: var(--grad-primary); background-size: 160% 160%; box-shadow: 0 8px 22px -8px rgba(99,102,241,.6); transition: transform .14s var(--ease-bounce), box-shadow .2s, filter .2s; }
+.btn-primary:hover { filter: brightness(1.05); transform: translateY(-2px); box-shadow: 0 14px 30px -10px rgba(139,92,246,.65); }
+.btn:active { transform: scale(.96); }
+
+/* cards: lift + spring on hover, entrance animation */
+.card { transition: transform .22s var(--ease-bounce), box-shadow .22s, border-color .22s; }
+.card:hover { transform: translateY(-4px); }
+.animate-fade-in { animation: fadeInUp .45s var(--ease-bounce) both; }
+
+/* staggered entrance for grids/lists — add class "stagger" to the container */
+.stagger > * { animation: fadeInUp .5s var(--ease-bounce) both; }
+.stagger > *:nth-child(1){animation-delay:.04s}.stagger > *:nth-child(2){animation-delay:.10s}
+.stagger > *:nth-child(3){animation-delay:.16s}.stagger > *:nth-child(4){animation-delay:.22s}
+.stagger > *:nth-child(5){animation-delay:.28s}.stagger > *:nth-child(6){animation-delay:.34s}
+.stagger > *:nth-child(7){animation-delay:.40s}.stagger > *:nth-child(8){animation-delay:.46s}
+
+@keyframes fadeInUp { from { opacity:0; transform: translateY(14px); } to { opacity:1; transform:none; } }
+@keyframes pop { 0%{transform:scale(1)} 45%{transform:scale(1.14)} 100%{transform:scale(1)} }
+@keyframes floaty { 0%,100%{transform:translateY(0)} 50%{transform:translateY(-6px)} }
+@keyframes wiggle { 0%,100%{transform:rotate(0)} 25%{transform:rotate(-9deg)} 75%{transform:rotate(9deg)} }
+
+.float { animation: floaty 3.5s ease-in-out infinite; }
+.pop-in { animation: pop .5s var(--ease-bounce) both; }
+.wave { display:inline-block; animation: wiggle 1.6s ease-in-out infinite; transform-origin: 70% 70%; }
+
+/* greeting + section headings */
+.greeting { font-family:'Outfit',sans-serif; font-weight:700; letter-spacing:-.02em; font-size:1.9rem; }
+.greeting .accent { background: var(--grad-primary); -webkit-background-clip:text; background-clip:text; -webkit-text-fill-color:transparent; }
+
+/* cute empty state */
+.empty-cute { text-align:center; padding: var(--space-12) var(--space-6); color: var(--color-text-muted); }
+.empty-cute .emoji { font-size:3rem; display:inline-block; animation: floaty 3.5s ease-in-out infinite; }
+.empty-cute h3 { font-family:'Outfit',sans-serif; color: var(--color-text-main); margin:.6rem 0 .25rem; }
+
+/* logo mark badge */
+.logo-badge { width:56px;height:56px;border-radius:18px;display:grid;place-items:center;margin:0 auto var(--space-3);
+  background: var(--grad-primary); color:#fff; box-shadow: 0 10px 24px -8px rgba(139,92,246,.6); }
+
+/* inputs: friendlier focus */
+.input:focus { box-shadow: 0 0 0 3px rgba(139,92,246,.18); border-color: #8b5cf6; }
+
+/* settle-up celebrate pulse */
+@keyframes celebrate { 0%{box-shadow:0 0 0 0 rgba(16,185,129,.5)} 100%{box-shadow:0 0 0 16px rgba(16,185,129,0)} }
+.celebrate { animation: celebrate .7s ease-out; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration:.001ms !important; animation-iteration-count:1 !important; transition-duration:.001ms !important; }
+}

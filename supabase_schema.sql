@@ -72,6 +72,13 @@ returns boolean language sql security definer stable set search_path = public as
   select exists (select 1 from groups where id = gid and created_by = auth.uid());
 $$;
 
+-- True if uid is a member of the group — used to validate a "paid_by" that
+-- isn't the current user (logging an expense on someone else's behalf).
+create or replace function public.is_member_of(gid uuid, uid uuid)
+returns boolean language sql security definer stable set search_path = public as $$
+  select exists (select 1 from group_members where group_id = gid and user_id = uid);
+$$;
+
 -- 4. RLS -------------------------------------------------------------------
 alter table profiles enable row level security;
 alter table groups enable row level security;
@@ -110,23 +117,25 @@ create policy gm_insert on group_members for insert with check (is_group_creator
 drop policy if exists gm_delete on group_members;
 create policy gm_delete on group_members for delete using (is_group_creator(group_id) or user_id = auth.uid());
 
--- expenses: members see all; you record what you paid; payer or group creator can edit/delete.
+-- expenses: SHARED LEDGER. Any group member can see, add (on behalf of any
+-- member), edit and delete — so friends can maintain the ledger together.
+-- Insert still pins paid_by to a real member of the group (no phantom payers).
 drop policy if exists exp_select on expenses;
 create policy exp_select on expenses for select using (is_group_member(group_id));
 drop policy if exists exp_insert on expenses;
-create policy exp_insert on expenses for insert with check (is_group_member(group_id) and paid_by = auth.uid());
+create policy exp_insert on expenses for insert with check (is_group_member(group_id) and is_member_of(group_id, paid_by));
 drop policy if exists exp_update on expenses;
-create policy exp_update on expenses for update using (paid_by = auth.uid() or is_group_creator(group_id)) with check (is_group_member(group_id));
+create policy exp_update on expenses for update using (is_group_member(group_id)) with check (is_group_member(group_id));
 drop policy if exists exp_delete on expenses;
-create policy exp_delete on expenses for delete using (paid_by = auth.uid() or is_group_creator(group_id));
+create policy exp_delete on expenses for delete using (is_group_member(group_id));
 
--- expense_splits: visible to group members; writable by the parent expense's owner (or group creator).
+-- expense_splits: any group member can read/write splits for their group's expenses.
 drop policy if exists es_select on expense_splits;
 create policy es_select on expense_splits for select
   using (exists (select 1 from expenses e where e.id = expense_id and is_group_member(e.group_id)));
 drop policy if exists es_insert on expense_splits;
 create policy es_insert on expense_splits for insert
-  with check (exists (select 1 from expenses e where e.id = expense_id and (e.paid_by = auth.uid() or is_group_creator(e.group_id))));
+  with check (exists (select 1 from expenses e where e.id = expense_id and is_group_member(e.group_id)));
 drop policy if exists es_delete on expense_splits;
 create policy es_delete on expense_splits for delete
-  using (exists (select 1 from expenses e where e.id = expense_id and (e.paid_by = auth.uid() or is_group_creator(e.group_id))));
+  using (exists (select 1 from expenses e where e.id = expense_id and is_group_member(e.group_id)));

@@ -54,8 +54,11 @@ export function Auth() {
         }}>
             <div className="card animate-fade-in" style={{ width: '100%', maxWidth: '400px' }}>
                 <div style={{ textAlign: 'center', marginBottom: 'var(--space-6)' }}>
-                    <h1 className="text-title">FairShare</h1>
-                    <p className="text-subtitle">{isLogin ? 'Welcome back' : 'Create an account'}</p>
+                    <div className="logo-badge float" style={{ fontSize: '1.6rem', fontWeight: 800 }}>₹</div>
+                    <h1 className="text-title logo-text" style={{ fontSize: '1.9rem' }}>FairShare</h1>
+                    <p className="text-subtitle" style={{ marginTop: 4 }}>
+                        {isLogin ? 'Welcome back! Great to see you 👋' : 'Split bills, stay friends 💸'}
+                    </p>
                 </div>
 
                 <form onSubmit={handleAuth} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-4)' }}>
@@ -109,8 +112,8 @@ export function Auth() {
                         />
                     </div>
 
-                    <button type="submit" className="btn btn-primary" disabled={loading}>
-                        {loading ? 'Processing...' : (isLogin ? 'Sign In' : 'Sign Up')}
+                    <button type="submit" className="btn btn-primary" disabled={loading} style={{ marginTop: 'var(--space-2)' }}>
+                        {loading ? 'One sec…' : (isLogin ? 'Sign In →' : 'Create my account →')}
                     </button>
                 </form>
 

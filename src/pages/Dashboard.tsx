@@ -44,13 +44,24 @@ export function Dashboard() {
 
     const netBalance = totalPaid - totalShare;
 
-    if (loading) return <div>Loading balance...</div>;
+    const hour = new Date().getHours();
+    const greetWord = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
+    const firstName = ((user?.user_metadata?.full_name as string) || user?.email?.split('@')[0] || 'there').split(' ')[0];
+
+    if (loading) return <div className="text-subtitle" style={{ padding: 'var(--space-8)' }}>Crunching the numbers… 🧮</div>;
 
     return (
-        <div>
-            <h1 className="text-title" style={{ marginBottom: 'var(--space-6)' }}>Dashboard</h1>
+        <div className="animate-fade-in">
+            <div style={{ marginBottom: 'var(--space-6)' }}>
+                <h1 className="greeting">{greetWord}, <span className="accent">{firstName}</span> <span className="wave">👋</span></h1>
+                <p className="text-subtitle" style={{ marginTop: 4 }}>
+                    {netBalance === 0 ? "You're all squared up — nice and tidy. ✨"
+                        : netBalance > 0 ? "You're in the green overall. 🌱"
+                        : "Time to settle a few things. 🧾"}
+                </p>
+            </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(250px, 1fr))', gap: 'var(--space-4)' }}>
+            <div className="stagger" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(250px, 1fr))', gap: 'var(--space-4)' }}>
                 <div className="card">
                     <p className="text-subtitle">Total Balance</p>
                     <div style={{ fontSize: '2rem', fontWeight: 700, marginTop: 'var(--space-2)', color: netBalance >= 0 ? 'var(--color-accent)' : 'var(--color-danger)' }}>

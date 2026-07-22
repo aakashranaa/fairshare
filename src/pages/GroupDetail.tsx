@@ -30,6 +30,7 @@ export function GroupDetail() {
     const [newMemberEmail, setNewMemberEmail] = useState('');
     const [expenseAmount, setExpenseAmount] = useState('');
     const [expenseDesc, setExpenseDesc] = useState('');
+    const [expensePaidBy, setExpensePaidBy] = useState<string>('');
     const [editingExpenseId, setEditingExpenseId] = useState<string | null>(null);
     const [submitting, setSubmitting] = useState(false);
     const [settlingTo, setSettlingTo] = useState<string | null>(null);
@@ -179,6 +180,7 @@ export function GroupDetail() {
         setEditingExpenseId(expense.id);
         setExpenseDesc(expense.description);
         setExpenseAmount(expense.amount.toString());
+        setExpensePaidBy(expense.paid_by);
 
         const { data: splits } = await supabase.from('expense_splits').select('user_id').eq('expense_id', expense.id);
         if (splits) {
@@ -196,6 +198,9 @@ export function GroupDetail() {
         setSubmitting(true);
 
         const amount = parseFloat(expenseAmount);
+        // Who actually paid — defaults to you, but can be any group member so
+        // anyone can log an expense on someone else's behalf.
+        const payer = expensePaidBy || user.id;
 
         try {
             let expenseId = editingExpenseId;
@@ -206,7 +211,8 @@ export function GroupDetail() {
                     .from('expenses')
                     .update({
                         amount: amount,
-                        description: expenseDesc
+                        description: expenseDesc,
+                        paid_by: payer
                     })
                     .eq('id', editingExpenseId);
 
@@ -222,7 +228,7 @@ export function GroupDetail() {
                     .from('expenses')
                     .insert({
                         group_id: groupId,
-                        paid_by: user.id,
+                        paid_by: payer,
                         amount: amount,
                         description: expenseDesc
                     })
@@ -349,6 +355,7 @@ export function GroupDetail() {
                         setEditingExpenseId(null);
                         setExpenseAmount('');
                         setExpenseDesc('');
+                        setExpensePaidBy(user?.id || '');
                         setShowAddExpense(true);
                     }}>
                         <Plus size={18} />
@@ -373,6 +380,17 @@ export function GroupDetail() {
                                 <div>
                                     <label style={{ display: 'block', marginBottom: 'var(--space-1)' }}>Amount</label>
                                     <input type="number" className="input" placeholder="0.00" step="0.01" min="0" value={expenseAmount} onChange={e => setExpenseAmount(e.target.value)} required />
+                                </div>
+
+                                <div>
+                                    <label style={{ display: 'block', marginBottom: 'var(--space-1)' }}>Paid by</label>
+                                    <select className="input" value={expensePaidBy} onChange={e => setExpensePaidBy(e.target.value)}>
+                                        {members.map(m => (
+                                            <option key={m.id} value={m.id}>
+                                                {m.id === user?.id ? `${m.full_name || m.email} (You)` : (m.full_name || m.email)}
+                                            </option>
+                                        ))}
+                                    </select>
                                 </div>
 
                                 <div>
@@ -424,7 +442,7 @@ export function GroupDetail() {
                                         {new Date(expense.created_at).toLocaleDateString()}
                                     </div>
 
-                                    {(user?.id === expense.paid_by || user?.id === group.created_by) && (
+                                    {members.some(m => m.id === user?.id) && (
                                         <div style={{ display: 'flex', gap: 'var(--space-2)', marginTop: 'var(--space-1)' }}>
                                             <button
                                                 onClick={() => handleEditExpense(expense)}
@@ -447,7 +465,8 @@ export function GroupDetail() {
                         ))}
                         {visibleExpenses.length === 0 && !showAddExpense && (
                             <div style={{ textAlign: 'center', padding: 'var(--space-8)', color: 'var(--color-text-muted)', border: '1px dashed var(--color-border)', borderRadius: 'var(--radius-lg)' }}>
-                                No expenses yet. Add one!
+                                <div style={{ fontSize: '2rem' }}>🍕</div>
+                                No expenses yet — add the first one!
                             </div>
                         )}
                     </div>
@@ -461,7 +480,7 @@ export function GroupDetail() {
                         <h2 className="text-title" style={{ fontSize: '1.1rem', marginBottom: 'var(--space-4)', color: 'var(--color-primary)' }}>Suggested Settlements</h2>
 
                         {debts.length === 0 ? (
-                            <div style={{ fontSize: '0.9rem', color: 'var(--color-text-muted)' }}>No debts to settle.</div>
+                            <div style={{ fontSize: '0.9rem', color: 'var(--color-text-muted)' }}>🎉 All settled up — everyone's square!</div>
                         ) : (
                             <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-3)' }}>
                                 {debts.map((debt, i) => {
