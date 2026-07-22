@@ -30,6 +30,7 @@ export function GroupDetail() {
     const [newMemberEmail, setNewMemberEmail] = useState('');
     const [expenseAmount, setExpenseAmount] = useState('');
     const [expenseDesc, setExpenseDesc] = useState('');
+    const [expensePaidBy, setExpensePaidBy] = useState('');
     const [editingExpenseId, setEditingExpenseId] = useState<string | null>(null);
     const [submitting, setSubmitting] = useState(false);
 
@@ -40,8 +41,10 @@ export function GroupDetail() {
     useEffect(() => {
         if (showAddExpense && !editingExpenseId) {
             setSelectedMemberIds(new Set(members.map(m => m.id)));
+            // Default the payer to the current user, but allow changing it below.
+            if (user) setExpensePaidBy(user.id);
         }
-    }, [showAddExpense, members, editingExpenseId]);
+    }, [showAddExpense, members, editingExpenseId, user]);
 
     function toggleMemberSelection(memberId: string) {
         const newSet = new Set(selectedMemberIds);
@@ -178,6 +181,7 @@ export function GroupDetail() {
         setEditingExpenseId(expense.id);
         setExpenseDesc(expense.description);
         setExpenseAmount(expense.amount.toString());
+        setExpensePaidBy(expense.paid_by);
 
         const { data: splits } = await supabase.from('expense_splits').select('user_id').eq('expense_id', expense.id);
         if (splits) {
@@ -192,6 +196,10 @@ export function GroupDetail() {
     async function handleAddExpense(e: React.FormEvent) {
         e.preventDefault();
         if (!user || !groupId || !expenseAmount || !expenseDesc) return;
+
+        // Anyone in the group can record an expense on behalf of any member.
+        // Fall back to the current user if no payer was chosen.
+        const paidBy = expensePaidBy || user.id;
         setSubmitting(true);
 
         const amount = parseFloat(expenseAmount);
@@ -205,7 +213,8 @@ export function GroupDetail() {
                     .from('expenses')
                     .update({
                         amount: amount,
-                        description: expenseDesc
+                        description: expenseDesc,
+                        paid_by: paidBy
                     })
                     .eq('id', editingExpenseId);
 
@@ -221,7 +230,7 @@ export function GroupDetail() {
                     .from('expenses')
                     .insert({
                         group_id: groupId,
-                        paid_by: user.id,
+                        paid_by: paidBy,
                         amount: amount,
                         description: expenseDesc
                     })
@@ -254,6 +263,7 @@ export function GroupDetail() {
 
             setExpenseAmount('');
             setExpenseDesc('');
+            setExpensePaidBy('');
             setEditingExpenseId(null);
             setShowAddExpense(false);
             fetchGroupDetails();
@@ -321,6 +331,17 @@ export function GroupDetail() {
                                 </div>
 
                                 <div>
+                                    <label style={{ display: 'block', marginBottom: 'var(--space-1)' }}>Paid by</label>
+                                    <select className="input" value={expensePaidBy} onChange={e => setExpensePaidBy(e.target.value)} required>
+                                        {members.map(m => (
+                                            <option key={m.id} value={m.id}>
+                                                {(m.full_name || m.email || 'Unknown') + (m.id === user?.id ? ' (You)' : '')}
+                                            </option>
+                                        ))}
+                                    </select>
+                                </div>
+
+                                <div>
                                     <label style={{ display: 'block', marginBottom: 'var(--space-1)' }}>Split with:</label>
                                     <div style={{ maxHeight: '120px', overflowY: 'auto', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-sm)', padding: 'var(--space-2)', display: 'flex', flexDirection: 'column', gap: 'var(--space-1)' }}>
                                         <div style={{ fontSize: '0.8rem', color: 'var(--color-primary)', cursor: 'pointer', marginBottom: 'var(--space-1)' }} onClick={() => setSelectedMemberIds(new Set(members.map(m => m.id)))}>Select All</div>
@@ -343,7 +364,7 @@ export function GroupDetail() {
                                 </div>
                                 <div style={{ display: 'flex', gap: 'var(--space-2)', marginTop: 'var(--space-2)' }}>
                                     <button type="submit" className="btn btn-primary" disabled={submitting}>Save</button>
-                                    <button type="button" className="btn btn-secondary" onClick={() => { setShowAddExpense(false); setEditingExpenseId(null); setExpenseAmount(''); setExpenseDesc(''); }}>Cancel</button>
+                                    <button type="button" className="btn btn-secondary" onClick={() => { setShowAddExpense(false); setEditingExpenseId(null); setExpenseAmount(''); setExpenseDesc(''); setExpensePaidBy(''); }}>Cancel</button>
                                 </div>
                             </form>
                         </div>
@@ -369,7 +390,9 @@ export function GroupDetail() {
                                         {new Date(expense.created_at).toLocaleDateString()}
                                     </div>
 
-                                    {(user?.id === expense.paid_by || user?.id === group.created_by) && (
+                                    {/* Shared ledger: any group member can edit or delete entries,
+                                        since expenses can be logged on anyone's behalf. */}
+                                    {user && members.some(m => m.id === user.id) && (
                                         <div style={{ display: 'flex', gap: 'var(--space-2)', marginTop: 'var(--space-1)' }}>
                                             <button
                                                 onClick={() => handleEditExpense(expense)}

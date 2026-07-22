@@ -19,6 +19,22 @@ DROP POLICY IF EXISTS "Enable insert for authenticated users only" ON group_memb
 DROP POLICY IF EXISTS "Enable read access for all users" ON expense_splits;
 DROP POLICY IF EXISTS "Enable insert for authenticated users only" ON expense_splits;
 
+-- Drop previously-created policies so this script is idempotent / re-runnable
+DROP POLICY IF EXISTS "Public Read Groups" ON groups;
+DROP POLICY IF EXISTS "Auth Insert Groups" ON groups;
+DROP POLICY IF EXISTS "Owner Update Groups" ON groups;
+DROP POLICY IF EXISTS "Owner Delete Groups" ON groups;
+DROP POLICY IF EXISTS "Public Read Expenses" ON expenses;
+DROP POLICY IF EXISTS "Auth Insert Expenses" ON expenses;
+DROP POLICY IF EXISTS "Owner Update Expenses" ON expenses;
+DROP POLICY IF EXISTS "Owner Delete Expenses" ON expenses;
+DROP POLICY IF EXISTS "Members Update Expenses" ON expenses;
+DROP POLICY IF EXISTS "Members Delete Expenses" ON expenses;
+DROP POLICY IF EXISTS "Public Read Members" ON group_members;
+DROP POLICY IF EXISTS "Auth Insert Members" ON group_members;
+DROP POLICY IF EXISTS "Manage Members" ON group_members;
+DROP POLICY IF EXISTS "Auth Manage Splits" ON expense_splits;
+
 -- Re-enable RLS tables just in case
 ALTER TABLE groups ENABLE ROW LEVEL SECURITY;
 ALTER TABLE expenses ENABLE ROW LEVEL SECURITY;
@@ -34,14 +50,13 @@ CREATE POLICY "Owner Delete Groups" ON groups FOR DELETE USING (auth.uid() = cre
 -- EXPENSES
 CREATE POLICY "Public Read Expenses" ON expenses FOR SELECT USING (true);
 CREATE POLICY "Auth Insert Expenses" ON expenses FOR INSERT WITH CHECK (auth.role() = 'authenticated');
--- Allow Payer OR Group Creator to Update/Delete
-CREATE POLICY "Owner Update Expenses" ON expenses FOR UPDATE USING (
-    auth.uid() = paid_by OR 
-    EXISTS (SELECT 1 FROM groups WHERE id = expenses.group_id AND created_by = auth.uid())
+-- Shared ledger: any member of the group can update/delete any expense in it,
+-- so expenses can be recorded and corrected on anyone's behalf.
+CREATE POLICY "Members Update Expenses" ON expenses FOR UPDATE USING (
+    EXISTS (SELECT 1 FROM group_members WHERE group_id = expenses.group_id AND user_id = auth.uid())
 );
-CREATE POLICY "Owner Delete Expenses" ON expenses FOR DELETE USING (
-    auth.uid() = paid_by OR 
-    EXISTS (SELECT 1 FROM groups WHERE id = expenses.group_id AND created_by = auth.uid())
+CREATE POLICY "Members Delete Expenses" ON expenses FOR DELETE USING (
+    EXISTS (SELECT 1 FROM group_members WHERE group_id = expenses.group_id AND user_id = auth.uid())
 );
 
 -- MEMBERS
