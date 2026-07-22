@@ -197,12 +197,12 @@ export function Groups() {
                             onMouseEnter={(e) => e.currentTarget.style.transform = 'translateY(-4px)'}
                             onMouseLeave={(e) => e.currentTarget.style.transform = 'translateY(0)'}
                         >
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-3)', marginBottom: 'var(--space-2)' }}>
-                                <div style={{ width: 40, height: 40, borderRadius: 'var(--radius-full)', background: 'var(--color-surface-hover)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-3)', marginBottom: 'var(--space-2)', paddingRight: group.created_by === user?.id ? '56px' : 0 }}>
+                                <div style={{ width: 40, height: 40, flexShrink: 0, borderRadius: 'var(--radius-full)', background: 'var(--color-surface-hover)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                                     <Users size={20} />
                                 </div>
-                                <div>
-                                    <h3 style={{ fontWeight: 600 }}>{group.name}</h3>
+                                <div style={{ minWidth: 0, flex: 1 }}>
+                                    <h3 style={{ fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{group.name}</h3>
                                     <p style={{ fontSize: '0.8rem', color: 'var(--color-text-muted)' }}>ID: {group.id.slice(0, 8)}...</p>
                                 </div>
                             </div>
