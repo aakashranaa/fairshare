@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
 import type { Group, Expense, Profile } from '../types';
-import { Plus, UserPlus, Receipt, ArrowLeft, ArrowRight, Trash2, Edit2 } from 'lucide-react';
+import { Plus, UserPlus, Receipt, ArrowLeft, ArrowRight, Trash2, Edit2, Mail } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { simplifyDebts, type SimplifiedDebt } from '../utils/simplify';
 import { ConfirmModal } from '../components/ConfirmModal';
@@ -34,6 +34,7 @@ export function GroupDetail() {
     const [editingExpenseId, setEditingExpenseId] = useState<string | null>(null);
     const [submitting, setSubmitting] = useState(false);
     const [settlingTo, setSettlingTo] = useState<string | null>(null);
+    const [notifying, setNotifying] = useState(false);
 
     // Split Selection State
     const [selectedMemberIds, setSelectedMemberIds] = useState<Set<string>>(new Set());
@@ -323,6 +324,35 @@ export function GroupDetail() {
         }
     }
 
+    // Email the other members a friendly "new expenses — please review" nudge
+    // (not a payment demand). Server verifies membership + sends via Resend.
+    async function notifyMembers() {
+        if (!groupId) return;
+        const others = members.filter(m => m.id !== user?.id);
+        if (others.length === 0) { alert('Add some friends to the group first!'); return; }
+        setNotifying(true);
+        try {
+            const { data: { session } } = await supabase.auth.getSession();
+            const res = await fetch('/api/notify', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session?.access_token}` },
+                body: JSON.stringify({ groupId }),
+            });
+            const out = await res.json();
+            if (!res.ok) throw new Error(out.error || 'Failed to send');
+            if (out.sent > 0) {
+                alert(`📧 Emailed ${out.sent} ${out.sent === 1 ? 'friend' : 'friends'} to review the expenses!`);
+            } else {
+                alert("No emails went out — members may not have a reachable email yet." +
+                    (out.failures?.length ? `\n(${out.failures.join(', ')})` : ''));
+            }
+        } catch (e) {
+            alert(e instanceof Error ? e.message : 'Could not send emails.');
+        } finally {
+            setNotifying(false);
+        }
+    }
+
     if (loading) return <div>Loading...</div>;
     if (!group) return <div>Group not found</div>;
 
@@ -344,7 +374,11 @@ export function GroupDetail() {
 
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 'var(--space-6)', flexWrap: 'wrap', gap: 'var(--space-3)' }}>
                 <h1 className="text-title" style={{ marginRight: 'auto' }}>{group.name}</h1>
-                <div style={{ display: 'flex', gap: 'var(--space-2)' }}>
+                <div style={{ display: 'flex', gap: 'var(--space-2)', flexWrap: 'wrap' }}>
+                    <button className="btn btn-secondary" onClick={notifyMembers} disabled={notifying} title="Email friends to review the expenses">
+                        <Mail size={18} />
+                        {notifying ? 'Sending…' : 'Email group'}
+                    </button>
                     {group.created_by === user?.id && (
                         <button className="btn btn-secondary" onClick={() => setShowAddMember(true)}>
                             <UserPlus size={18} />
