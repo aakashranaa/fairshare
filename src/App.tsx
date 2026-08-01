@@ -5,6 +5,7 @@ import { Auth } from './pages/Auth';
 import { Dashboard } from './pages/Dashboard';
 import { Groups } from './pages/Groups';
 import { GroupDetail } from './pages/GroupDetail';
+import { Expenses } from './pages/Expenses';
 import { Activity } from './pages/Activity';
 import { useAuth } from './context/AuthContext';
 
@@ -33,7 +34,7 @@ function App() {
         <Route index element={<Dashboard />} />
         <Route path="groups" element={<Groups />} />
         <Route path="groups/:groupId" element={<GroupDetail />} />
-        <Route path="expenses" element={<div className="text-title">Expenses Coming Soon</div>} />
+        <Route path="expenses" element={<Expenses />} />
         <Route path="activity" element={<Activity />} />
       </Route>
     </Routes>

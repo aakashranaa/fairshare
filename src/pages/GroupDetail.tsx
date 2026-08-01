@@ -2,33 +2,27 @@ import { useEffect, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
 import type { Group, Expense, Profile } from '../types';
-import { Plus, UserPlus, Receipt, ArrowLeft, ArrowRight, Trash2, Edit2, Mail,
-    Utensils, ShoppingCart, Car, Home, Zap, ShoppingBag, Film, Plane, HeartPulse, Tag } from 'lucide-react';
+import { Plus, UserPlus, ArrowLeft, ArrowRight, Trash2, Edit2, Mail, MessageCircle, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { simplifyDebts, type SimplifiedDebt } from '../utils/simplify';
 import { computeSplits, sumValues } from '../utils/splits';
+import { logActivity } from '../lib/activity';
+import { CATEGORIES, catIcon } from '../lib/categories';
 import type { SplitType } from '../types';
 import { ConfirmModal } from '../components/ConfirmModal';
 
-const CATEGORIES: { key: string; label: string; Icon: typeof Receipt }[] = [
-    { key: 'general', label: 'General', Icon: Receipt },
-    { key: 'food', label: 'Food & Drink', Icon: Utensils },
-    { key: 'groceries', label: 'Groceries', Icon: ShoppingCart },
-    { key: 'transport', label: 'Transport', Icon: Car },
-    { key: 'rent', label: 'Rent / Home', Icon: Home },
-    { key: 'utilities', label: 'Utilities', Icon: Zap },
-    { key: 'shopping', label: 'Shopping', Icon: ShoppingBag },
-    { key: 'entertainment', label: 'Entertainment', Icon: Film },
-    { key: 'travel', label: 'Travel', Icon: Plane },
-    { key: 'health', label: 'Health', Icon: HeartPulse },
-    { key: 'other', label: 'Other', Icon: Tag },
-];
-const CATEGORY_MAP = Object.fromEntries(CATEGORIES.map(c => [c.key, c]));
-const catIcon = (key?: string | null) => (CATEGORY_MAP[key || 'general'] || CATEGORY_MAP.general).Icon;
 const todayStr = () => new Date().toISOString().slice(0, 10);
 
 interface GroupMember extends Profile {
     // Joined table properties
+}
+
+interface Comment {
+    id: string;
+    user_id: string | null;
+    body: string;
+    created_at: string;
+    profiles?: { full_name: string | null } | null;
 }
 
 export function GroupDetail() {
@@ -61,6 +55,18 @@ export function GroupDetail() {
     const [submitting, setSubmitting] = useState(false);
     const [settlingTo, setSettlingTo] = useState<string | null>(null);
     const [notifying, setNotifying] = useState(false);
+    const [settleDebt, setSettleDebt] = useState<SimplifiedDebt | null>(null);
+    const [settleAmount, setSettleAmount] = useState('');
+    const [settleMethod, setSettleMethod] = useState('upi');
+    const [settleNote, setSettleNote] = useState('');
+
+    // Comments (per-expense thread)
+    const [commentExpense, setCommentExpense] = useState<Expense | null>(null);
+    const [comments, setComments] = useState<Comment[]>([]);
+    const [commentsLoading, setCommentsLoading] = useState(false);
+    const [commentBody, setCommentBody] = useState('');
+    const [commentSubmitting, setCommentSubmitting] = useState(false);
+    const [commentCounts, setCommentCounts] = useState<Record<string, number>>({});
 
     // Split Selection State
     const [selectedMemberIds, setSelectedMemberIds] = useState<Set<string>>(new Set());
@@ -110,6 +116,7 @@ export function GroupDetail() {
 
             if (error) throw error;
 
+            if (user) logActivity(groupId, user.id, 'member_added', `added ${userToAdd.full_name || userToAdd.email || 'a member'}`);
             setShowAddMember(false);
             setNewMemberEmail('');
             setSearchResults([]);
@@ -174,8 +181,18 @@ export function GroupDetail() {
                 // Calculate Simplification
                 const simplified = simplifyDebts(expenseData || [], splitData || [], flatMembers);
                 setDebts(simplified);
+
+                // Comment counts per expense (for the 💬 badge on each card)
+                const { data: commentRows } = await supabase
+                    .from('comments')
+                    .select('expense_id')
+                    .in('expense_id', expenseIds);
+                const counts: Record<string, number> = {};
+                (commentRows || []).forEach(c => { counts[c.expense_id] = (counts[c.expense_id] || 0) + 1; });
+                setCommentCounts(counts);
             } else {
                 setDebts([]);
+                setCommentCounts({});
             }
 
         } catch (error) {
@@ -196,6 +213,7 @@ export function GroupDetail() {
 
             if (error) throw error;
 
+            if (groupId && user) logActivity(groupId, user.id, 'expense_deleted', expenseToDelete.description, expenseToDelete.amount);
             setExpenseToDelete(null);
             fetchGroupDetails();
         } catch (error) {
@@ -297,6 +315,8 @@ export function GroupDetail() {
                 throw splitError;
             }
 
+            logActivity(groupId, user.id, editingExpenseId ? 'expense_edited' : 'expense_added', expenseDesc, amount);
+
             setExpenseAmount('');
             setExpenseDesc('');
             setEditingExpenseId(null);
@@ -315,18 +335,22 @@ export function GroupDetail() {
     // settlement expense: you (debtor) "pay" the amount, split fully onto the
     // creditor — which cancels the debt in the balance math. RLS only lets the
     // debtor (paid_by = you) record it.
-    async function recordSettlement(debt: SimplifiedDebt) {
+    async function recordSettlement(debt: SimplifiedDebt, amount: number, method: string, note: string) {
         if (!user || !groupId || debt.fromUser.id !== user.id) return;
+        if (!(amount > 0) || amount - debt.amount > 0.01) { alert(`Enter an amount up to ₹${debt.amount.toFixed(2)}.`); return; }
         setSettlingTo(debt.toUser.id);
         try {
+            const methodLabel = method === 'upi' ? 'UPI' : method === 'bank' ? 'bank transfer' : 'cash';
             const { data: exp, error: expErr } = await supabase
                 .from('expenses')
                 .insert({
                     group_id: groupId,
                     paid_by: user.id,
-                    amount: debt.amount,
+                    amount,
                     description: `Settlement to ${debt.toUser.full_name || 'member'}`,
                     is_settlement: true,
+                    settle_method: method,
+                    notes: note || null,
                 })
                 .select()
                 .single();
@@ -334,17 +358,62 @@ export function GroupDetail() {
 
             const { error: splitErr } = await supabase
                 .from('expense_splits')
-                .insert({ expense_id: exp.id, user_id: debt.toUser.id, amount_owed: debt.amount });
+                .insert({ expense_id: exp.id, user_id: debt.toUser.id, amount_owed: amount });
             if (splitErr) {
                 await supabase.from('expenses').delete().eq('id', exp.id);
                 throw splitErr;
             }
+            logActivity(groupId, user.id, 'settled', `paid ${debt.toUser.full_name || 'member'} by ${methodLabel}`, amount);
+            setSettleDebt(null);
             fetchGroupDetails();
         } catch (error) {
             console.error('Error recording settlement:', error);
             alert('Failed to record settlement.');
         } finally {
             setSettlingTo(null);
+        }
+    }
+
+    // ── Comments ────────────────────────────────────────────────────────────
+    async function openComments(expense: Expense) {
+        setCommentExpense(expense);
+        setComments([]);
+        setCommentBody('');
+        setCommentsLoading(true);
+        try {
+            const { data } = await supabase
+                .from('comments')
+                .select('id, user_id, body, created_at, profiles:user_id(full_name)')
+                .eq('expense_id', expense.id)
+                .order('created_at', { ascending: true });
+            setComments((data || []) as unknown as Comment[]);
+        } catch (e) {
+            console.error('Error loading comments:', e);
+        } finally {
+            setCommentsLoading(false);
+        }
+    }
+
+    async function postComment() {
+        const body = commentBody.trim();
+        if (!body || !commentExpense || !user || !groupId) return;
+        setCommentSubmitting(true);
+        try {
+            const { data, error } = await supabase
+                .from('comments')
+                .insert({ expense_id: commentExpense.id, group_id: groupId, user_id: user.id, body })
+                .select('id, user_id, body, created_at, profiles:user_id(full_name)')
+                .single();
+            if (error) throw error;
+            setComments(prev => [...prev, data as unknown as Comment]);
+            setCommentCounts(prev => ({ ...prev, [commentExpense.id]: (prev[commentExpense.id] || 0) + 1 }));
+            setCommentBody('');
+            logActivity(groupId, user.id, 'comment_added', commentExpense.description);
+        } catch (e) {
+            console.error('Error posting comment:', e);
+            alert('Failed to post comment.');
+        } finally {
+            setCommentSubmitting(false);
         }
     }
 
@@ -391,6 +460,84 @@ export function GroupDetail() {
                 onConfirm={confirmDeleteExpense}
                 onCancel={() => setExpenseToDelete(null)}
             />
+
+            {/* Settle-up modal — method + partial amount + note */}
+            {settleDebt && (
+                <div onClick={() => setSettleDebt(null)} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.4)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100, padding: 'var(--space-4)' }}>
+                    <div className="card animate-scale-in" onClick={e => e.stopPropagation()} style={{ width: '100%', maxWidth: 400 }}>
+                        <h3 style={{ marginBottom: 'var(--space-1)' }}>Settle up</h3>
+                        <p style={{ fontSize: '0.9rem', color: 'var(--color-text-muted)', marginBottom: 'var(--space-4)' }}>
+                            Record that you paid <b>{settleDebt.toUser.full_name || 'member'}</b>. You owe ₹{settleDebt.amount.toFixed(2)}.
+                        </p>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-3)' }}>
+                            <div>
+                                <label style={{ display: 'block', marginBottom: 'var(--space-1)' }}>Amount</label>
+                                <input type="number" className="input" step="0.01" min="0" max={settleDebt.amount} value={settleAmount} onChange={e => setSettleAmount(e.target.value)} />
+                                {Number(settleAmount) < settleDebt.amount - 0.01 && <div style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', marginTop: 4 }}>Partial — ₹{(settleDebt.amount - Number(settleAmount)).toFixed(2)} will remain.</div>}
+                            </div>
+                            <div>
+                                <label style={{ display: 'block', marginBottom: 'var(--space-1)' }}>Method</label>
+                                <div style={{ display: 'flex', gap: 4, background: 'var(--color-surface-hover)', borderRadius: 'var(--radius-md)', padding: 4 }}>
+                                    {[['upi', 'UPI'], ['cash', 'Cash'], ['bank', 'Bank']].map(([m, label]) => (
+                                        <button key={m} type="button" onClick={() => setSettleMethod(m)}
+                                            style={{ flex: 1, padding: '7px 4px', fontSize: '0.85rem', borderRadius: 'var(--radius-sm)', fontWeight: settleMethod === m ? 600 : 500, background: settleMethod === m ? 'var(--color-surface)' : 'transparent', color: settleMethod === m ? 'var(--color-primary)' : 'var(--color-text-muted)', boxShadow: settleMethod === m ? 'var(--shadow-sm)' : 'none' }}>{label}</button>
+                                    ))}
+                                </div>
+                            </div>
+                            <div>
+                                <label style={{ display: 'block', marginBottom: 'var(--space-1)' }}>Note <span style={{ color: 'var(--color-text-muted)', fontWeight: 400 }}>(optional)</span></label>
+                                <input type="text" className="input" placeholder="e.g. UPI ref 4471" value={settleNote} onChange={e => setSettleNote(e.target.value)} />
+                            </div>
+                            <div style={{ display: 'flex', gap: 'var(--space-2)', marginTop: 'var(--space-1)' }}>
+                                <button className="btn btn-primary" disabled={settlingTo === settleDebt.toUser.id} onClick={() => recordSettlement(settleDebt, Number(settleAmount), settleMethod, settleNote)}>
+                                    {settlingTo === settleDebt.toUser.id ? 'Recording…' : 'Record payment'}
+                                </button>
+                                <button className="btn btn-secondary" onClick={() => setSettleDebt(null)}>Cancel</button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* Comment thread modal */}
+            {commentExpense && (
+                <div onClick={() => setCommentExpense(null)} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.4)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100, padding: 'var(--space-4)' }}>
+                    <div className="card animate-scale-in" onClick={e => e.stopPropagation()} style={{ width: '100%', maxWidth: 440, display: 'flex', flexDirection: 'column', maxHeight: '80vh' }}>
+                        <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 'var(--space-2)', marginBottom: 'var(--space-3)' }}>
+                            <div style={{ minWidth: 0 }}>
+                                <h3 style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{commentExpense.description}</h3>
+                                <p style={{ fontSize: '0.85rem', color: 'var(--color-text-muted)' }}>₹{commentExpense.amount.toFixed(2)} · comments</p>
+                            </div>
+                            <button onClick={() => setCommentExpense(null)} style={{ color: 'var(--color-text-muted)', padding: 4 }} title="Close"><X size={18} /></button>
+                        </div>
+
+                        <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 'var(--space-3)', minHeight: 60, marginBottom: 'var(--space-3)' }}>
+                            {commentsLoading ? (
+                                <div style={{ fontSize: '0.9rem', color: 'var(--color-text-muted)' }}>Loading…</div>
+                            ) : comments.length === 0 ? (
+                                <div style={{ fontSize: '0.9rem', color: 'var(--color-text-muted)', textAlign: 'center', padding: 'var(--space-6) 0' }}>💬 No comments yet — start the thread.</div>
+                            ) : comments.map(c => {
+                                const mine = c.user_id === user?.id;
+                                return (
+                                    <div key={c.id} style={{ display: 'flex', flexDirection: 'column', alignItems: mine ? 'flex-end' : 'flex-start' }}>
+                                        <div style={{ fontSize: '0.72rem', color: 'var(--color-text-muted)', marginBottom: 2 }}>
+                                            {mine ? 'You' : (c.profiles?.full_name || 'Member')} · {new Date(c.created_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}
+                                        </div>
+                                        <div style={{ background: mine ? 'var(--color-primary)' : 'var(--color-surface-hover)', color: mine ? '#fff' : 'var(--color-text-main)', padding: '8px 12px', borderRadius: 'var(--radius-md)', fontSize: '0.9rem', maxWidth: '85%', wordBreak: 'break-word' }}>
+                                            {c.body}
+                                        </div>
+                                    </div>
+                                );
+                            })}
+                        </div>
+
+                        <form onSubmit={e => { e.preventDefault(); postComment(); }} style={{ display: 'flex', gap: 'var(--space-2)' }}>
+                            <input type="text" className="input" placeholder="Add a comment…" value={commentBody} onChange={e => setCommentBody(e.target.value)} autoFocus style={{ flex: 1 }} />
+                            <button type="submit" className="btn btn-primary" disabled={commentSubmitting || !commentBody.trim()}>{commentSubmitting ? '…' : 'Send'}</button>
+                        </form>
+                    </div>
+                </div>
+            )}
 
             <Link to="/groups" style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--space-2)', color: 'var(--color-text-muted)', marginBottom: 'var(--space-4)' }}>
                 <ArrowLeft size={16} /> Back to Groups
@@ -560,7 +707,15 @@ export function GroupDetail() {
                                     </div>
 
                                     {members.some(m => m.id === user?.id) && (
-                                        <div style={{ display: 'flex', gap: 'var(--space-2)', marginTop: 'var(--space-1)' }}>
+                                        <div style={{ display: 'flex', gap: 'var(--space-2)', marginTop: 'var(--space-1)', alignItems: 'center' }}>
+                                            <button
+                                                onClick={() => openComments(expense)}
+                                                style={{ color: 'var(--color-text-muted)', padding: '4px', display: 'flex', alignItems: 'center', gap: 2 }}
+                                                title="Comments"
+                                            >
+                                                <MessageCircle size={14} />
+                                                {commentCounts[expense.id] ? <span style={{ fontSize: '0.7rem' }}>{commentCounts[expense.id]}</span> : null}
+                                            </button>
                                             <button
                                                 onClick={() => handleEditExpense(expense)}
                                                 style={{ color: 'var(--color-text-muted)', padding: '4px' }}
@@ -617,7 +772,7 @@ export function GroupDetail() {
                                                     className="btn btn-secondary"
                                                     style={{ padding: '4px 12px', fontSize: '0.8rem' }}
                                                     disabled={settlingTo === debt.toUser.id}
-                                                    onClick={() => recordSettlement(debt)}
+                                                    onClick={() => { setSettleDebt(debt); setSettleAmount(debt.amount.toFixed(2)); setSettleMethod('upi'); setSettleNote(''); }}
                                                 >
                                                     {settlingTo === debt.toUser.id ? 'Settling…' : 'Settle up'}
                                                 </button>
@@ -660,9 +815,9 @@ export function GroupDetail() {
                                         marginTop: 'var(--space-2)',
                                         maxHeight: '200px',
                                         overflowY: 'auto',
-                                        boxShadow: '0 10px 25px -5px rgba(0, 0, 0, 0.1), 0 8px 10px -6px rgba(0, 0, 0, 0.1)', // stronger shadow
+                                        boxShadow: 'var(--shadow-lg)',
                                         border: '1px solid var(--color-border)',
-                                        backgroundColor: '#ffffff', // Explicit white
+                                        backgroundColor: 'var(--color-surface-hover)',
                                         padding: 0
                                     }}>
                                         {searchResults.map(user => (

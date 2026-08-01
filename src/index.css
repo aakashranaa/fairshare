@@ -399,3 +399,70 @@ body {
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration:.001ms !important; animation-iteration-count:1 !important; transition-duration:.001ms !important; }
 }
+
+/* ============================================================
+   🌙 DARK MODE — token overrides. Respects OS preference, and a
+   persisted toggle (data-theme on <html>) always wins over the OS.
+   ============================================================ */
+:root { color-scheme: light; }
+
+/* shared dark palette — applied when OS says dark (and user hasn't forced light) */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --color-bg: #0b1120;
+    --color-surface: rgba(30, 41, 59, 0.72);
+    --color-surface-hover: rgba(30, 41, 59, 0.95);
+    --color-white-dim: rgba(30, 41, 59, 0.5);
+    --color-primary: #818cf8;
+    --color-primary-hover: #a5b4fc;
+    --color-primary-light: rgba(129, 140, 248, 0.16);
+    --color-accent: #38bdf8;
+    --color-text-main: #e2e8f0;
+    --color-text-muted: #94a3b8;
+    --color-border: #334155;
+    --shadow-md: 0 4px 6px -1px rgb(0 0 0 / 0.4), 0 2px 4px -1px rgb(0 0 0 / 0.3);
+    --shadow-lg: 0 20px 25px -5px rgb(0 0 0 / 0.5), 0 10px 10px -5px rgb(0 0 0 / 0.3);
+  }
+  :root:not([data-theme="light"]) body {
+    background:
+      radial-gradient(1000px 600px at 8% -5%, rgba(129,140,248,.16), transparent 55%),
+      radial-gradient(900px 600px at 100% 0%, rgba(236,72,153,.10), transparent 50%),
+      radial-gradient(800px 700px at 50% 110%, rgba(56,189,248,.10), transparent 55%),
+      linear-gradient(135deg, #0b1120 0%, #131c31 100%);
+  }
+}
+
+/* explicit user choice — always wins over the OS media query */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --color-bg: #0b1120;
+  --color-surface: rgba(30, 41, 59, 0.72);
+  --color-surface-hover: rgba(30, 41, 59, 0.95);
+  --color-white-dim: rgba(30, 41, 59, 0.5);
+  --color-primary: #818cf8;
+  --color-primary-hover: #a5b4fc;
+  --color-primary-light: rgba(129, 140, 248, 0.16);
+  --color-accent: #38bdf8;
+  --color-text-main: #e2e8f0;
+  --color-text-muted: #94a3b8;
+  --color-border: #334155;
+  --shadow-md: 0 4px 6px -1px rgb(0 0 0 / 0.4), 0 2px 4px -1px rgb(0 0 0 / 0.3);
+  --shadow-lg: 0 20px 25px -5px rgb(0 0 0 / 0.5), 0 10px 10px -5px rgb(0 0 0 / 0.3);
+}
+:root[data-theme="dark"] body {
+  background:
+    radial-gradient(1000px 600px at 8% -5%, rgba(129,140,248,.16), transparent 55%),
+    radial-gradient(900px 600px at 100% 0%, rgba(236,72,153,.10), transparent 50%),
+    radial-gradient(800px 700px at 50% 110%, rgba(56,189,248,.10), transparent 55%),
+    linear-gradient(135deg, #0b1120 0%, #131c31 100%);
+}
+
+/* theme toggle button */
+.theme-toggle {
+  display: flex; align-items: center; gap: var(--space-2);
+  width: 100%; padding: var(--space-3); border-radius: var(--radius-md);
+  background: transparent; border: 1px solid var(--color-border); cursor: pointer;
+  color: var(--color-text-muted); font-size: 0.85rem; transition: background var(--transition-fast), color var(--transition-fast);
+}
+.theme-toggle:hover { background: var(--color-surface-hover); color: var(--color-text-main); }

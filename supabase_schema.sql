@@ -143,3 +143,33 @@ create policy es_insert on expense_splits for insert
 drop policy if exists es_delete on expense_splits;
 create policy es_delete on expense_splits for delete
   using (exists (select 1 from expenses e where e.id = expense_id and is_group_member(e.group_id)));
+
+-- ── Activity feed & comments (Wave 2/3) ──────────────────────────────────
+create table if not exists activity (
+  id uuid primary key default gen_random_uuid(),
+  group_id uuid not null references groups(id) on delete cascade,
+  actor_id uuid references profiles(id) on delete set null,
+  type text not null,            -- expense_added | expense_edited | expense_deleted | settled | member_added | comment_added
+  summary text, amount numeric,
+  created_at timestamptz default now()
+);
+alter table activity enable row level security;
+create policy activity_select on activity for select using (is_group_member(group_id));
+create policy activity_insert on activity for insert with check (is_group_member(group_id) and actor_id = auth.uid());
+create index if not exists activity_group_idx on activity(group_id, created_at desc);
+
+create table if not exists comments (
+  id uuid primary key default gen_random_uuid(),
+  expense_id uuid not null references expenses(id) on delete cascade,
+  group_id uuid not null references groups(id) on delete cascade,
+  user_id uuid references profiles(id) on delete set null,
+  body text not null,
+  created_at timestamptz default now()
+);
+alter table comments enable row level security;
+create policy comments_select on comments for select using (is_group_member(group_id));
+create policy comments_insert on comments for insert with check (is_group_member(group_id) and user_id = auth.uid());
+create policy comments_delete on comments for delete using (user_id = auth.uid());
+create index if not exists comments_expense_idx on comments(expense_id, created_at);
+
+alter table expenses add column if not exists settle_method text;  -- cash | upi | bank

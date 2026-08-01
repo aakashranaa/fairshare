@@ -1,11 +1,13 @@
 import { Outlet, Link, useLocation } from 'react-router-dom';
-import { LayoutDashboard, Users, CreditCard, LogOut, Receipt, User } from 'lucide-react';
+import { LayoutDashboard, Users, CreditCard, LogOut, Receipt, User, Moon, Sun } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useTheme } from '../lib/theme';
 import { Logo } from './Logo';
 import { useState } from 'react';
 
 export function Layout() {
     const { user, signOut } = useAuth();
+    const { theme, toggle } = useTheme();
     const location = useLocation();
     const [showProfileMenu, setShowProfileMenu] = useState(false);
 
@@ -36,6 +38,10 @@ export function Layout() {
                             <div style={{ padding: 'var(--space-2)', borderBottom: '1px solid var(--color-border)', marginBottom: 'var(--space-2)', fontSize: '0.8rem', color: 'var(--color-text-muted)', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                                 {user?.email}
                             </div>
+                            <button onClick={toggle} className="btn btn-secondary" style={{ width: '100%', justifyContent: 'flex-start', borderColor: 'transparent', marginBottom: 'var(--space-1)' }}>
+                                {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
+                                {theme === 'dark' ? 'Light mode' : 'Dark mode'}
+                            </button>
                             <button onClick={signOut} className="btn btn-secondary" style={{ width: '100%', justifyContent: 'flex-start', color: 'var(--color-danger)', borderColor: 'transparent' }}>
                                 <LogOut size={16} />
                                 Sign Out
@@ -70,6 +76,10 @@ export function Layout() {
                 </nav>
 
                 <div className="desktop-only" style={{ marginTop: 'auto' }}>
+                    <button onClick={toggle} className="theme-toggle" style={{ marginBottom: 'var(--space-2)' }} aria-label="Toggle dark mode">
+                        {theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
+                        {theme === 'dark' ? 'Light mode' : 'Dark mode'}
+                    </button>
                     <div style={{ padding: 'var(--space-3)', marginBottom: 'var(--space-2)', borderTop: '1px solid var(--color-border)', fontSize: '0.8rem', color: 'var(--color-text-muted)' }}>
                         {user?.email}
                     </div>
