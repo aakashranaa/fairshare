@@ -2,15 +2,44 @@
 // Emails the group's members a friendly "new expenses — please review" nudge
 // (NOT a demand to pay). Verifies the caller is a member; personalises each
 // email with that member's balance + suggested settlements. Uses Resend.
+import nodemailer from "nodemailer";
+
 type Res = { status: (n: number) => { json: (b: unknown) => void } };
 type Req = { method?: string; body?: unknown; headers: Record<string, string | undefined> };
 
 const URL = process.env.VITE_SUPABASE_URL!;
 const ANON = process.env.VITE_SUPABASE_ANON_KEY!;
 const SR = process.env.SUPABASE_SERVICE_ROLE_KEY!;
-const RESEND = process.env.RESEND_API_KEY!;
-const FROM = process.env.RESEND_FROM || "FairShare <onboarding@resend.dev>";
+// Gmail SMTP (preferred — sends "from you", reaches any recipient). Falls back
+// to Resend if Gmail isn't configured.
+const GMAIL_USER = process.env.GMAIL_USER;
+const GMAIL_APP_PASSWORD = process.env.GMAIL_APP_PASSWORD;
+const RESEND = process.env.RESEND_API_KEY;
+const RESEND_FROM = process.env.RESEND_FROM || "FairShare <onboarding@resend.dev>";
 const APP_URL = "https://fairshare-lake.vercel.app";
+
+/** Send one email via Gmail SMTP if configured, else Resend. Returns ok. */
+async function sendEmail(to: string, subject: string, html: string, senderName: string): Promise<boolean> {
+  if (GMAIL_USER && GMAIL_APP_PASSWORD) {
+    const t = nodemailer.createTransport({
+      host: "smtp.gmail.com", port: 465, secure: true,
+      auth: { user: GMAIL_USER, pass: GMAIL_APP_PASSWORD },
+    });
+    try {
+      await t.sendMail({ from: `${senderName} (FairShare) <${GMAIL_USER}>`, to, subject, html });
+      return true;
+    } catch { return false; }
+  }
+  if (RESEND) {
+    const r = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${RESEND}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ from: RESEND_FROM, to, subject, html }),
+    });
+    return r.ok;
+  }
+  return false;
+}
 
 const inr = (n: number) => "₹" + n.toFixed(2);
 
@@ -95,12 +124,8 @@ export default async function handler(req: Req, res: Res) {
         .concat(tx.filter((t) => t.to === m.id).map((t) => `<b>${escapeHtml(nameOf.get(t.from) || "?")}</b> may owe you ${inr(t.amount)}`));
       const standing = net > 0.01 ? `you're owed <b>${inr(net)}</b> overall` : net < -0.01 ? `you owe <b>${inr(-net)}</b> overall` : `you're all settled up ✨`;
       const html = emailHtml(senderName, group.name, members.length, totalSpend, recentHtml, standing, youLines);
-      const r = await fetch("https://api.resend.com/emails", {
-        method: "POST",
-        headers: { Authorization: `Bearer ${RESEND}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ from: FROM, to: m.email, subject: `${senderName} updated expenses in “${group.name}” 💸`, html }),
-      });
-      if (r.ok) sent++; else failures.push(`${m.email}: ${r.status}`);
+      const ok = await sendEmail(m.email!, `${senderName} updated expenses in “${group.name}” 💸`, html, senderName);
+      if (ok) sent++; else failures.push(m.email!);
     }
     return res.status(200).json({ ok: true, sent, recipients: recipients.length, failures });
   } catch (e) {

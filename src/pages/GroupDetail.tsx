@@ -2,10 +2,30 @@ import { useEffect, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
 import type { Group, Expense, Profile } from '../types';
-import { Plus, UserPlus, Receipt, ArrowLeft, ArrowRight, Trash2, Edit2, Mail } from 'lucide-react';
+import { Plus, UserPlus, Receipt, ArrowLeft, ArrowRight, Trash2, Edit2, Mail,
+    Utensils, ShoppingCart, Car, Home, Zap, ShoppingBag, Film, Plane, HeartPulse, Tag } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { simplifyDebts, type SimplifiedDebt } from '../utils/simplify';
+import { computeSplits, sumValues } from '../utils/splits';
+import type { SplitType } from '../types';
 import { ConfirmModal } from '../components/ConfirmModal';
+
+const CATEGORIES: { key: string; label: string; Icon: typeof Receipt }[] = [
+    { key: 'general', label: 'General', Icon: Receipt },
+    { key: 'food', label: 'Food & Drink', Icon: Utensils },
+    { key: 'groceries', label: 'Groceries', Icon: ShoppingCart },
+    { key: 'transport', label: 'Transport', Icon: Car },
+    { key: 'rent', label: 'Rent / Home', Icon: Home },
+    { key: 'utilities', label: 'Utilities', Icon: Zap },
+    { key: 'shopping', label: 'Shopping', Icon: ShoppingBag },
+    { key: 'entertainment', label: 'Entertainment', Icon: Film },
+    { key: 'travel', label: 'Travel', Icon: Plane },
+    { key: 'health', label: 'Health', Icon: HeartPulse },
+    { key: 'other', label: 'Other', Icon: Tag },
+];
+const CATEGORY_MAP = Object.fromEntries(CATEGORIES.map(c => [c.key, c]));
+const catIcon = (key?: string | null) => (CATEGORY_MAP[key || 'general'] || CATEGORY_MAP.general).Icon;
+const todayStr = () => new Date().toISOString().slice(0, 10);
 
 interface GroupMember extends Profile {
     // Joined table properties
@@ -31,6 +51,12 @@ export function GroupDetail() {
     const [expenseAmount, setExpenseAmount] = useState('');
     const [expenseDesc, setExpenseDesc] = useState('');
     const [expensePaidBy, setExpensePaidBy] = useState<string>('');
+    const [expenseCategory, setExpenseCategory] = useState('general');
+    const [expenseDate, setExpenseDate] = useState(todayStr());
+    const [expenseNotes, setExpenseNotes] = useState('');
+    const [splitType, setSplitType] = useState<SplitType>('equal');
+    // per-member value for exact (₹) / percent (%) / shares — keyed by member id
+    const [splitValues, setSplitValues] = useState<Record<string, string>>({});
     const [editingExpenseId, setEditingExpenseId] = useState<string | null>(null);
     const [submitting, setSubmitting] = useState(false);
     const [settlingTo, setSettlingTo] = useState<string | null>(null);
@@ -128,6 +154,7 @@ export function GroupDetail() {
                 .from('expenses')
                 .select('*, profiles:paid_by (full_name)')
                 .eq('group_id', groupId)
+                .order('expense_date', { ascending: false, nullsFirst: false })
                 .order('created_at', { ascending: false });
 
             if (expenseError) throw expenseError;
@@ -182,12 +209,21 @@ export function GroupDetail() {
         setExpenseDesc(expense.description);
         setExpenseAmount(expense.amount.toString());
         setExpensePaidBy(expense.paid_by);
+        setExpenseCategory(expense.category || 'general');
+        setExpenseDate(expense.expense_date || (expense.created_at ? expense.created_at.slice(0, 10) : todayStr()));
+        setExpenseNotes(expense.notes || '');
 
-        const { data: splits } = await supabase.from('expense_splits').select('user_id').eq('expense_id', expense.id);
-        if (splits) {
+        // Load existing per-member amounts as EXACT values so editing preserves the
+        // original split (whatever type it was originally entered as).
+        const { data: splits } = await supabase.from('expense_splits').select('user_id, amount_owed').eq('expense_id', expense.id);
+        if (splits && splits.length) {
             setSelectedMemberIds(new Set(splits.map(s => s.user_id)));
+            setSplitType('exact');
+            setSplitValues(Object.fromEntries(splits.map(s => [s.user_id, String(s.amount_owed)])));
         } else {
             setSelectedMemberIds(new Set(members.map(m => m.id)));
+            setSplitType('equal');
+            setSplitValues({});
         }
 
         setShowAddExpense(true);
@@ -203,61 +239,49 @@ export function GroupDetail() {
         // anyone can log an expense on someone else's behalf.
         const payer = expensePaidBy || user.id;
 
+        // Validate the split BEFORE hitting the DB, so a bad split never half-saves.
+        const participants = members.filter(m => selectedMemberIds.has(m.id));
+        if (participants.length === 0) { alert('Pick at least one person to split with.'); setSubmitting(false); return; }
+        const vals = participants.map(m => splitValues[m.id]);
+        if (splitType === 'exact' && Math.abs(sumValues(vals) - amount) > 0.01) {
+            alert(`Exact amounts must add up to ₹${amount.toFixed(2)} (currently ₹${sumValues(vals).toFixed(2)}).`); setSubmitting(false); return;
+        }
+        if (splitType === 'percent' && Math.abs(sumValues(vals) - 100) > 0.01) {
+            alert(`Percentages must add up to 100% (currently ${sumValues(vals)}%).`); setSubmitting(false); return;
+        }
+        if (splitType === 'shares' && sumValues(vals) <= 0) {
+            alert('Enter at least one share.'); setSubmitting(false); return;
+        }
+
         try {
             let expenseId = editingExpenseId;
+            const fields = {
+                amount, description: expenseDesc, paid_by: payer,
+                category: expenseCategory, expense_date: expenseDate || todayStr(), notes: expenseNotes || null,
+            };
 
             if (editingExpenseId) {
-                // Update existing
-                const { error: updateError } = await supabase
-                    .from('expenses')
-                    .update({
-                        amount: amount,
-                        description: expenseDesc,
-                        paid_by: payer
-                    })
-                    .eq('id', editingExpenseId);
-
+                const { error: updateError } = await supabase.from('expenses').update(fields).eq('id', editingExpenseId);
                 if (updateError) throw updateError;
-
-                // Delete old splits
-                // Note: In a real app we might want to be smarter here, but deleting and recreating is safe for now
                 await supabase.from('expense_splits').delete().eq('expense_id', editingExpenseId);
-
             } else {
-                // Create new
                 const { data: expenseData, error: expenseError } = await supabase
-                    .from('expenses')
-                    .insert({
-                        group_id: groupId,
-                        paid_by: payer,
-                        amount: amount,
-                        description: expenseDesc
-                    })
-                    .select()
-                    .single();
-
+                    .from('expenses').insert({ group_id: groupId, ...fields }).select().single();
                 if (expenseError) throw expenseError;
                 expenseId = expenseData.id;
             }
 
-            // Create Splits (Common logic)
             if (!expenseId) throw new Error("No expense ID");
 
-            const participants = members.filter(m => selectedMemberIds.has(m.id));
-            if (participants.length === 0) throw new Error("No participants selected");
-
-            // Split in paise so the shares sum EXACTLY to the amount. The base
-            // share is floored; the leftover paise are handed to the first few
-            // participants (e.g. ₹100/3 → 33.34, 33.33, 33.33 = 100.00).
-            const totalPaise = Math.round(amount * 100);
-            const n = participants.length;
-            const basePaise = Math.floor(totalPaise / n);
-            const remainder = totalPaise - basePaise * n;
-
-            const splitsArray = participants.map((m, idx) => ({
+            // Compute per-person shares (paise-exact) for the chosen split type.
+            const splitInputs = participants.map(m => ({
+                userId: m.id,
+                value: splitType === 'equal' ? undefined : (Number(splitValues[m.id]) || 0),
+            }));
+            const splitsArray = computeSplits(amount, splitType, splitInputs).map(s => ({
                 expense_id: expenseId!,
-                user_id: m.id,
-                amount_owed: (basePaise + (idx < remainder ? 1 : 0)) / 100
+                user_id: s.user_id,
+                amount_owed: s.amount_owed,
             }));
 
             const { error: splitError } = await supabase
@@ -390,6 +414,11 @@ export function GroupDetail() {
                         setExpenseAmount('');
                         setExpenseDesc('');
                         setExpensePaidBy(user?.id || '');
+                        setExpenseCategory('general');
+                        setExpenseDate(todayStr());
+                        setExpenseNotes('');
+                        setSplitType('equal');
+                        setSplitValues({});
                         setShowAddExpense(true);
                     }}>
                         <Plus size={18} />
@@ -411,42 +440,95 @@ export function GroupDetail() {
                                     <label style={{ display: 'block', marginBottom: 'var(--space-1)' }}>Description</label>
                                     <input type="text" className="input" placeholder="e.g. Dinner at Mario's" value={expenseDesc} onChange={e => setExpenseDesc(e.target.value)} autoFocus required />
                                 </div>
-                                <div>
-                                    <label style={{ display: 'block', marginBottom: 'var(--space-1)' }}>Amount</label>
-                                    <input type="number" className="input" placeholder="0.00" step="0.01" min="0" value={expenseAmount} onChange={e => setExpenseAmount(e.target.value)} required />
-                                </div>
-
-                                <div>
-                                    <label style={{ display: 'block', marginBottom: 'var(--space-1)' }}>Paid by</label>
-                                    <select className="input" value={expensePaidBy} onChange={e => setExpensePaidBy(e.target.value)}>
-                                        {members.map(m => (
-                                            <option key={m.id} value={m.id}>
-                                                {m.id === user?.id ? `${m.full_name || m.email} (You)` : (m.full_name || m.email)}
-                                            </option>
-                                        ))}
-                                    </select>
-                                </div>
-
-                                <div>
-                                    <label style={{ display: 'block', marginBottom: 'var(--space-1)' }}>Split with:</label>
-                                    <div style={{ maxHeight: '120px', overflowY: 'auto', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-sm)', padding: 'var(--space-2)', display: 'flex', flexDirection: 'column', gap: 'var(--space-1)' }}>
-                                        <div style={{ fontSize: '0.8rem', color: 'var(--color-primary)', cursor: 'pointer', marginBottom: 'var(--space-1)' }} onClick={() => setSelectedMemberIds(new Set(members.map(m => m.id)))}>Select All</div>
-                                        {members.map(m => (
-                                            <label key={m.id} style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)', cursor: 'pointer', fontSize: '0.9rem' }}>
-                                                <input
-                                                    type="checkbox"
-                                                    checked={selectedMemberIds.has(m.id)}
-                                                    onChange={() => toggleMemberSelection(m.id)}
-                                                    style={{ accentColor: 'var(--color-primary)' }}
-                                                />
-                                                {m.full_name || m.email}
-                                            </label>
-                                        ))}
+                                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 'var(--space-3)' }}>
+                                    <div>
+                                        <label style={{ display: 'block', marginBottom: 'var(--space-1)' }}>Amount</label>
+                                        <input type="number" className="input" placeholder="0.00" step="0.01" min="0" value={expenseAmount} onChange={e => setExpenseAmount(e.target.value)} required />
+                                    </div>
+                                    <div>
+                                        <label style={{ display: 'block', marginBottom: 'var(--space-1)' }}>Date</label>
+                                        <input type="date" className="input" value={expenseDate} onChange={e => setExpenseDate(e.target.value)} />
                                     </div>
                                 </div>
 
-                                <div style={{ fontSize: '0.875rem', color: 'var(--color-text-muted)' }}>
-                                    Split between {selectedMemberIds.size} people (₹{(parseFloat(expenseAmount || '0') / (selectedMemberIds.size || 1)).toFixed(2)} / person)
+                                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 'var(--space-3)' }}>
+                                    <div>
+                                        <label style={{ display: 'block', marginBottom: 'var(--space-1)' }}>Paid by</label>
+                                        <select className="input" value={expensePaidBy} onChange={e => setExpensePaidBy(e.target.value)}>
+                                            {members.map(m => (
+                                                <option key={m.id} value={m.id}>
+                                                    {m.id === user?.id ? `${m.full_name || m.email} (You)` : (m.full_name || m.email)}
+                                                </option>
+                                            ))}
+                                        </select>
+                                    </div>
+                                    <div>
+                                        <label style={{ display: 'block', marginBottom: 'var(--space-1)' }}>Category</label>
+                                        <select className="input" value={expenseCategory} onChange={e => setExpenseCategory(e.target.value)}>
+                                            {CATEGORIES.map(c => <option key={c.key} value={c.key}>{c.label}</option>)}
+                                        </select>
+                                    </div>
+                                </div>
+
+                                <div>
+                                    <label style={{ display: 'block', marginBottom: 'var(--space-1)' }}>Split</label>
+                                    {/* split-type selector */}
+                                    <div style={{ display: 'flex', gap: 4, background: 'var(--color-surface-hover)', borderRadius: 'var(--radius-md)', padding: 4, marginBottom: 'var(--space-2)' }}>
+                                        {([['equal', 'Equally'], ['exact', 'Exact ₹'], ['percent', '%'], ['shares', 'Shares']] as [SplitType, string][]).map(([t, label]) => (
+                                            <button key={t} type="button"
+                                                onClick={() => setSplitType(t)}
+                                                style={{
+                                                    flex: 1, padding: '6px 4px', fontSize: '0.8rem', borderRadius: 'var(--radius-sm)',
+                                                    fontWeight: splitType === t ? 600 : 500,
+                                                    background: splitType === t ? 'var(--color-surface)' : 'transparent',
+                                                    color: splitType === t ? 'var(--color-primary)' : 'var(--color-text-muted)',
+                                                    boxShadow: splitType === t ? 'var(--shadow-sm)' : 'none',
+                                                }}>{label}</button>
+                                        ))}
+                                    </div>
+                                    <div style={{ maxHeight: 170, overflowY: 'auto', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-sm)', padding: 'var(--space-2)', display: 'flex', flexDirection: 'column', gap: 'var(--space-1)' }}>
+                                        <div style={{ fontSize: '0.8rem', color: 'var(--color-primary)', cursor: 'pointer', marginBottom: 'var(--space-1)' }} onClick={() => setSelectedMemberIds(new Set(members.map(m => m.id)))}>Select all</div>
+                                        {members.map(m => {
+                                            const on = selectedMemberIds.has(m.id);
+                                            return (
+                                                <div key={m.id} style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)', fontSize: '0.9rem' }}>
+                                                    <label style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)', cursor: 'pointer', flex: 1, minWidth: 0 }}>
+                                                        <input type="checkbox" checked={on} onChange={() => toggleMemberSelection(m.id)} style={{ accentColor: 'var(--color-primary)' }} />
+                                                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{m.id === user?.id ? 'You' : (m.full_name || m.email)}</span>
+                                                    </label>
+                                                    {on && splitType !== 'equal' && (
+                                                        <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                                                            {splitType === 'exact' && <span style={{ color: 'var(--color-text-muted)' }}>₹</span>}
+                                                            <input type="number" step={splitType === 'shares' ? '1' : '0.01'} min="0"
+                                                                value={splitValues[m.id] ?? ''} onChange={e => setSplitValues(s => ({ ...s, [m.id]: e.target.value }))}
+                                                                placeholder={splitType === 'shares' ? '1' : '0'}
+                                                                style={{ width: 70, padding: '5px 8px', textAlign: 'right', background: 'var(--color-surface)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-sm)', color: 'var(--color-text-main)' }} />
+                                                            {splitType === 'percent' && <span style={{ color: 'var(--color-text-muted)' }}>%</span>}
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            );
+                                        })}
+                                    </div>
+                                    {/* live summary / validation */}
+                                    {(() => {
+                                        const amt = parseFloat(expenseAmount || '0');
+                                        const sel = members.filter(m => selectedMemberIds.has(m.id));
+                                        const sum = sumValues(sel.map(m => splitValues[m.id]));
+                                        if (splitType === 'equal') return <div style={{ fontSize: '0.8rem', color: 'var(--color-text-muted)', marginTop: 6 }}>Split equally between {sel.length} — ₹{(amt / (sel.length || 1)).toFixed(2)} each</div>;
+                                        const target = splitType === 'exact' ? amt : splitType === 'percent' ? 100 : sum;
+                                        const ok = splitType === 'shares' ? sum > 0 : Math.abs(sum - target) < 0.01;
+                                        const fmt = (v: number) => splitType === 'percent' ? `${(+v.toFixed(2))}%` : `₹${v.toFixed(2)}`;
+                                        return <div style={{ fontSize: '0.8rem', marginTop: 6, color: ok ? 'var(--color-accent)' : 'var(--color-danger)' }}>
+                                            {splitType === 'shares' ? `${sum} shares total` : `${fmt(sum)} of ${fmt(target)}`}
+                                            {ok ? ' ✓' : (splitType !== 'shares' ? ` — ${fmt(Math.abs(sum - target))} ${sum > target ? 'over' : 'left'}` : '')}
+                                        </div>;
+                                    })()}
+                                </div>
+
+                                <div>
+                                    <label style={{ display: 'block', marginBottom: 'var(--space-1)' }}>Notes <span style={{ color: 'var(--color-text-muted)', fontWeight: 400 }}>(optional)</span></label>
+                                    <input type="text" className="input" placeholder="Anything to remember…" value={expenseNotes} onChange={e => setExpenseNotes(e.target.value)} />
                                 </div>
                                 <div style={{ display: 'flex', gap: 'var(--space-2)', marginTop: 'var(--space-2)' }}>
                                     <button type="submit" className="btn btn-primary" disabled={submitting}>Save</button>
@@ -459,21 +541,22 @@ export function GroupDetail() {
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-3)' }}>
                         {visibleExpenses.map(expense => (
                             <div key={expense.id} className="card" style={{ padding: 'var(--space-4)', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                                <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-4)' }}>
-                                    <div style={{ width: 40, height: 40, borderRadius: 'var(--radius-md)', background: 'var(--color-surface-hover)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                                        <Receipt size={20} />
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-4)', minWidth: 0 }}>
+                                    <div style={{ width: 40, height: 40, flexShrink: 0, borderRadius: 'var(--radius-md)', background: 'var(--color-primary-light)', color: 'var(--color-primary)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                                        {(() => { const Icon = catIcon(expense.category); return <Icon size={20} />; })()}
                                     </div>
-                                    <div>
-                                        <div style={{ fontWeight: 600 }}>{expense.description}</div>
+                                    <div style={{ minWidth: 0 }}>
+                                        <div style={{ fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{expense.description}</div>
                                         <div style={{ fontSize: '0.875rem', color: 'var(--color-text-muted)' }}>
                                             Paid by <span style={{ color: 'var(--color-text-main)' }}>{(expense as any).profiles?.full_name || 'Unknown'}</span>
                                         </div>
+                                        {expense.notes && <div style={{ fontSize: '0.8rem', color: 'var(--color-text-muted)', fontStyle: 'italic', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>“{expense.notes}”</div>}
                                     </div>
                                 </div>
-                                <div style={{ textAlign: 'right', display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 'var(--space-1)' }}>
+                                <div style={{ textAlign: 'right', display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 'var(--space-1)', flexShrink: 0 }}>
                                     <div style={{ fontWeight: 700, fontSize: '1.25rem' }}>₹{expense.amount.toFixed(2)}</div>
                                     <div style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)' }}>
-                                        {new Date(expense.created_at).toLocaleDateString()}
+                                        {new Date((expense.expense_date || expense.created_at) + (expense.expense_date ? 'T00:00:00' : '')).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}
                                     </div>
 
                                     {members.some(m => m.id === user?.id) && (

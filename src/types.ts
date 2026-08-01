@@ -18,9 +18,14 @@ export interface Expense {
     paid_by: string;
     amount: number;
     description: string;
+    category?: string | null;
+    expense_date?: string | null;
+    notes?: string | null;
     is_settlement?: boolean;
     created_at: string;
 }
+
+export type SplitType = 'equal' | 'exact' | 'percent' | 'shares';
 
 export interface ExpenseSplit {
     expense_id: string;

@@ -46,6 +46,9 @@ create table if not exists expenses (
   paid_by uuid references profiles(id) not null,
   amount numeric(12, 2) not null check (amount >= 0),
   description text not null,
+  category text default 'general',
+  expense_date date default (now() at time zone 'utc')::date,
+  notes text,
   is_settlement boolean not null default false,
   created_at timestamp with time zone default timezone('utc'::text, now()) not null
 );
@@ -59,6 +62,7 @@ create table if not exists expense_splits (
 
 create index if not exists group_members_user_idx on group_members(user_id);
 create index if not exists expenses_group_idx on expenses(group_id);
+create index if not exists expenses_group_date_idx on expenses(group_id, expense_date desc);
 create index if not exists expense_splits_expense_idx on expense_splits(expense_id);
 
 -- 3. MEMBERSHIP HELPERS (SECURITY DEFINER → no RLS recursion) ---------------
