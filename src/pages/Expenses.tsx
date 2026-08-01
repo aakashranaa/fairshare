@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../context/AuthContext';
 import { CATEGORIES, catIcon, catLabel } from '../lib/categories';
+import { money } from '../lib/format';
 import { Search, ArrowRightLeft } from 'lucide-react';
 import type { Expense } from '../types';
 
@@ -98,7 +99,7 @@ export function Expenses() {
             {/* Summary strip */}
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: 'var(--space-3)', color: 'var(--color-text-muted)', fontSize: '0.85rem' }}>
                 <span>{filtered.length} {filtered.length === 1 ? 'expense' : 'expenses'}</span>
-                <span>Total <b style={{ color: 'var(--color-text-main)' }}>₹{total.toFixed(2)}</b></span>
+                <span>Total <b style={{ color: 'var(--color-text-main)' }}>{money(total)}</b></span>
             </div>
 
             {filtered.length === 0 ? (
@@ -128,7 +129,7 @@ export function Expenses() {
                                         {r.groups?.name || 'Group'} · {r.is_settlement ? 'transfer' : catLabel(r.category)} · {new Date(r.expense_date || r.created_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}
                                     </div>
                                 </div>
-                                <div style={{ fontWeight: 700, flexShrink: 0 }}>₹{Number(r.amount).toFixed(2)}</div>
+                                <div style={{ fontWeight: 700, flexShrink: 0 }}>{money(Number(r.amount))}</div>
                             </Link>
                         );
                     })}

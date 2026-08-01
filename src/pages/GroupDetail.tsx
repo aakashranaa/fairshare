@@ -4,10 +4,12 @@ import { supabase } from '../lib/supabase';
 import type { Group, Expense, Profile } from '../types';
 import { Plus, UserPlus, ArrowLeft, ArrowRight, Trash2, Edit2, Mail, MessageCircle, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useToast } from '../context/ToastContext';
 import { simplifyDebts, type SimplifiedDebt } from '../utils/simplify';
 import { computeSplits, sumValues } from '../utils/splits';
 import { logActivity } from '../lib/activity';
 import { CATEGORIES, catIcon } from '../lib/categories';
+import { money } from '../lib/format';
 import type { SplitType } from '../types';
 import { ConfirmModal } from '../components/ConfirmModal';
 
@@ -28,6 +30,7 @@ interface Comment {
 export function GroupDetail() {
     const { groupId } = useParams<{ groupId: string }>();
     const { user } = useAuth();
+    const toast = useToast();
 
     const [group, setGroup] = useState<Group | null>(null);
     const [members, setMembers] = useState<GroupMember[]>([]);
@@ -123,7 +126,7 @@ export function GroupDetail() {
             fetchGroupDetails();
         } catch (error) {
             console.error('Error adding member', error);
-            alert('Failed to add member');
+            toast.error('Failed to add member.');
         }
     }
 
@@ -218,7 +221,7 @@ export function GroupDetail() {
             fetchGroupDetails();
         } catch (error) {
             console.error('Error deleting expense:', error);
-            alert('Failed to delete expense.');
+            toast.error('Failed to delete expense.');
         }
     }
 
@@ -259,16 +262,16 @@ export function GroupDetail() {
 
         // Validate the split BEFORE hitting the DB, so a bad split never half-saves.
         const participants = members.filter(m => selectedMemberIds.has(m.id));
-        if (participants.length === 0) { alert('Pick at least one person to split with.'); setSubmitting(false); return; }
+        if (participants.length === 0) { toast.error('Pick at least one person to split with.'); setSubmitting(false); return; }
         const vals = participants.map(m => splitValues[m.id]);
         if (splitType === 'exact' && Math.abs(sumValues(vals) - amount) > 0.01) {
-            alert(`Exact amounts must add up to ₹${amount.toFixed(2)} (currently ₹${sumValues(vals).toFixed(2)}).`); setSubmitting(false); return;
+            toast.error(`Exact amounts must add up to ₹${amount.toFixed(2)} (currently ₹${sumValues(vals).toFixed(2)}).`); setSubmitting(false); return;
         }
         if (splitType === 'percent' && Math.abs(sumValues(vals) - 100) > 0.01) {
-            alert(`Percentages must add up to 100% (currently ${sumValues(vals)}%).`); setSubmitting(false); return;
+            toast.error(`Percentages must add up to 100% (currently ${sumValues(vals)}%).`); setSubmitting(false); return;
         }
         if (splitType === 'shares' && sumValues(vals) <= 0) {
-            alert('Enter at least one share.'); setSubmitting(false); return;
+            toast.error('Enter at least one share.'); setSubmitting(false); return;
         }
 
         try {
@@ -315,17 +318,19 @@ export function GroupDetail() {
                 throw splitError;
             }
 
+            const wasEditing = !!editingExpenseId;
             logActivity(groupId, user.id, editingExpenseId ? 'expense_edited' : 'expense_added', expenseDesc, amount);
 
             setExpenseAmount('');
             setExpenseDesc('');
             setEditingExpenseId(null);
             setShowAddExpense(false);
+            toast.success(wasEditing ? 'Expense updated.' : `Added “${expenseDesc}” · ₹${amount.toFixed(2)}`);
             fetchGroupDetails();
 
         } catch (error) {
             console.error('Error saving expense:', error);
-            alert('Failed to save expense.');
+            toast.error('Failed to save expense.');
         } finally {
             setSubmitting(false);
         }
@@ -337,7 +342,7 @@ export function GroupDetail() {
     // debtor (paid_by = you) record it.
     async function recordSettlement(debt: SimplifiedDebt, amount: number, method: string, note: string) {
         if (!user || !groupId || debt.fromUser.id !== user.id) return;
-        if (!(amount > 0) || amount - debt.amount > 0.01) { alert(`Enter an amount up to ₹${debt.amount.toFixed(2)}.`); return; }
+        if (!(amount > 0) || amount - debt.amount > 0.01) { toast.error(`Enter an amount up to ₹${debt.amount.toFixed(2)}.`); return; }
         setSettlingTo(debt.toUser.id);
         try {
             const methodLabel = method === 'upi' ? 'UPI' : method === 'bank' ? 'bank transfer' : 'cash';
@@ -365,10 +370,11 @@ export function GroupDetail() {
             }
             logActivity(groupId, user.id, 'settled', `paid ${debt.toUser.full_name || 'member'} by ${methodLabel}`, amount);
             setSettleDebt(null);
+            toast.success(`Settled ₹${amount.toFixed(2)} with ${debt.toUser.full_name || 'member'} 🎉`);
             fetchGroupDetails();
         } catch (error) {
             console.error('Error recording settlement:', error);
-            alert('Failed to record settlement.');
+            toast.error('Failed to record settlement.');
         } finally {
             setSettlingTo(null);
         }
@@ -411,7 +417,7 @@ export function GroupDetail() {
             logActivity(groupId, user.id, 'comment_added', commentExpense.description);
         } catch (e) {
             console.error('Error posting comment:', e);
-            alert('Failed to post comment.');
+            toast.error('Failed to post comment.');
         } finally {
             setCommentSubmitting(false);
         }
@@ -422,7 +428,7 @@ export function GroupDetail() {
     async function notifyMembers() {
         if (!groupId) return;
         const others = members.filter(m => m.id !== user?.id);
-        if (others.length === 0) { alert('Add some friends to the group first!'); return; }
+        if (others.length === 0) { toast.error('Add some friends to the group first!'); return; }
         setNotifying(true);
         try {
             const { data: { session } } = await supabase.auth.getSession();
@@ -434,20 +440,32 @@ export function GroupDetail() {
             const out = await res.json();
             if (!res.ok) throw new Error(out.error || 'Failed to send');
             if (out.sent > 0) {
-                alert(`📧 Emailed ${out.sent} ${out.sent === 1 ? 'friend' : 'friends'} to review the expenses!`);
+                toast.success(`📧 Emailed ${out.sent} ${out.sent === 1 ? 'friend' : 'friends'} to review the expenses!`);
             } else {
-                alert("No emails went out — members may not have a reachable email yet." +
-                    (out.failures?.length ? `\n(${out.failures.join(', ')})` : ''));
+                toast.error('No emails went out — members may not have a reachable email yet.');
             }
         } catch (e) {
-            alert(e instanceof Error ? e.message : 'Could not send emails.');
+            toast.error(e instanceof Error ? e.message : 'Could not send emails.');
         } finally {
             setNotifying(false);
         }
     }
 
-    if (loading) return <div>Loading...</div>;
-    if (!group) return <div>Group not found</div>;
+    if (loading) return (
+        <div className="animate-fade-in">
+            <div className="skeleton" style={{ height: 22, width: 90, marginBottom: 'var(--space-4)' }} />
+            <div className="skeleton" style={{ height: 40, width: '60%', maxWidth: 320, marginBottom: 'var(--space-6)' }} />
+            <div className="skeleton" style={{ height: 200 }} />
+        </div>
+    );
+    if (!group) return (
+        <div className="empty-cute animate-fade-in">
+            <div className="emoji">🕵️</div>
+            <h3>Group not found</h3>
+            <p>It may have been deleted, or you're not a member.</p>
+            <Link to="/groups" className="btn btn-secondary" style={{ marginTop: 'var(--space-4)' }}><ArrowLeft size={16} /> Back to groups</Link>
+        </div>
+    );
 
     const visibleExpenses = expenses.filter(e => !e.is_settlement);
 
@@ -467,13 +485,13 @@ export function GroupDetail() {
                     <div className="card animate-scale-in" onClick={e => e.stopPropagation()} style={{ width: '100%', maxWidth: 400 }}>
                         <h3 style={{ marginBottom: 'var(--space-1)' }}>Settle up</h3>
                         <p style={{ fontSize: '0.9rem', color: 'var(--color-text-muted)', marginBottom: 'var(--space-4)' }}>
-                            Record that you paid <b>{settleDebt.toUser.full_name || 'member'}</b>. You owe ₹{settleDebt.amount.toFixed(2)}.
+                            Record that you paid <b>{settleDebt.toUser.full_name || 'member'}</b>. You owe {money(settleDebt.amount)}.
                         </p>
                         <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-3)' }}>
                             <div>
                                 <label style={{ display: 'block', marginBottom: 'var(--space-1)' }}>Amount</label>
                                 <input type="number" className="input" step="0.01" min="0" max={settleDebt.amount} value={settleAmount} onChange={e => setSettleAmount(e.target.value)} />
-                                {Number(settleAmount) < settleDebt.amount - 0.01 && <div style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', marginTop: 4 }}>Partial — ₹{(settleDebt.amount - Number(settleAmount)).toFixed(2)} will remain.</div>}
+                                {Number(settleAmount) < settleDebt.amount - 0.01 && <div style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', marginTop: 4 }}>Partial — {money(settleDebt.amount - Number(settleAmount))} will remain.</div>}
                             </div>
                             <div>
                                 <label style={{ display: 'block', marginBottom: 'var(--space-1)' }}>Method</label>
@@ -506,7 +524,7 @@ export function GroupDetail() {
                         <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 'var(--space-2)', marginBottom: 'var(--space-3)' }}>
                             <div style={{ minWidth: 0 }}>
                                 <h3 style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{commentExpense.description}</h3>
-                                <p style={{ fontSize: '0.85rem', color: 'var(--color-text-muted)' }}>₹{commentExpense.amount.toFixed(2)} · comments</p>
+                                <p style={{ fontSize: '0.85rem', color: 'var(--color-text-muted)' }}>{money(commentExpense.amount)} · comments</p>
                             </div>
                             <button onClick={() => setCommentExpense(null)} style={{ color: 'var(--color-text-muted)', padding: 4 }} title="Close"><X size={18} /></button>
                         </div>
@@ -553,7 +571,7 @@ export function GroupDetail() {
                     {group.created_by === user?.id && (
                         <button className="btn btn-secondary" onClick={() => setShowAddMember(true)}>
                             <UserPlus size={18} />
-                            Add Member
+                            Add member
                         </button>
                     )}
                     <button className="btn btn-primary" onClick={() => {
@@ -569,7 +587,7 @@ export function GroupDetail() {
                         setShowAddExpense(true);
                     }}>
                         <Plus size={18} />
-                        Add Expense
+                        Add expense
                     </button>
                 </div>
             </div>
@@ -701,7 +719,7 @@ export function GroupDetail() {
                                     </div>
                                 </div>
                                 <div style={{ textAlign: 'right', display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 'var(--space-1)', flexShrink: 0 }}>
-                                    <div style={{ fontWeight: 700, fontSize: '1.25rem' }}>₹{expense.amount.toFixed(2)}</div>
+                                    <div style={{ fontWeight: 700, fontSize: '1.25rem' }}>{money(expense.amount)}</div>
                                     <div style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)' }}>
                                         {new Date((expense.expense_date || expense.created_at) + (expense.expense_date ? 'T00:00:00' : '')).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}
                                     </div>
@@ -765,7 +783,7 @@ export function GroupDetail() {
                                                 <div style={{ color: 'var(--color-text-muted)' }}>{isMyDebt ? 'pay' : 'pays'}</div>
                                                 <div style={{ fontWeight: 600 }}>{iAmOwed ? 'you' : (debt.toUser.full_name || 'Unknown')}</div>
                                                 <ArrowRight size={16} color="var(--color-primary)" />
-                                                <div style={{ fontWeight: 700, color: 'var(--color-text-main)' }}>₹{debt.amount.toFixed(2)}</div>
+                                                <div style={{ fontWeight: 700, color: 'var(--color-text-main)' }}>{money(debt.amount)}</div>
                                             </div>
                                             {isMyDebt && (
                                                 <button

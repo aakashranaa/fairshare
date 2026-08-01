@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../context/AuthContext';
 import { Plus, Pencil, Trash2, ArrowRightLeft, UserPlus, MessageCircle, Activity as ActivityIcon } from 'lucide-react';
+import { money } from '../lib/format';
 
 interface Event {
     id: string;
@@ -93,7 +94,7 @@ export function Activity() {
                                         {ev.groups?.name || 'a group'} · {timeAgo(ev.created_at)}
                                     </div>
                                 </div>
-                                {ev.amount != null && <div style={{ fontWeight: 700, fontSize: '0.95rem', flexShrink: 0 }}>₹{Number(ev.amount).toFixed(2)}</div>}
+                                {ev.amount != null && <div style={{ fontWeight: 700, fontSize: '0.95rem', flexShrink: 0 }}>{money(Number(ev.amount))}</div>}
                             </div>
                         );
                     })}

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../context/AuthContext';
+import { money, moneySigned } from '../lib/format';
 
 export function Dashboard() {
     const { user } = useAuth();
@@ -65,7 +66,7 @@ export function Dashboard() {
                 <div className="card">
                     <p className="text-subtitle">Total Balance</p>
                     <div style={{ fontSize: '2rem', fontWeight: 700, marginTop: 'var(--space-2)', color: netBalance >= 0 ? 'var(--color-accent)' : 'var(--color-danger)' }}>
-                        {netBalance >= 0 ? '+' : '-'}₹{Math.abs(netBalance).toFixed(2)}
+                        {moneySigned(netBalance)}
                     </div>
                     <p style={{ color: 'var(--color-text-muted)', fontSize: '0.875rem', marginTop: 'var(--space-2)' }}>
                         {netBalance === 0 ? "You're all settled up!" : (netBalance > 0 ? "You are owed in total" : "You owe in total")}
@@ -74,12 +75,12 @@ export function Dashboard() {
 
                 <div className="card">
                     <p className="text-subtitle">Total Paid by You</p>
-                    <div style={{ fontSize: '1.5rem', fontWeight: 600, marginTop: 'var(--space-2)' }}>₹{totalPaid.toFixed(2)}</div>
+                    <div style={{ fontSize: '1.5rem', fontWeight: 600, marginTop: 'var(--space-2)' }}>{money(totalPaid)}</div>
                 </div>
 
                 <div className="card">
                     <p className="text-subtitle">Your Fair Share</p>
-                    <div style={{ fontSize: '1.5rem', fontWeight: 600, marginTop: 'var(--space-2)' }}>₹{totalShare.toFixed(2)}</div>
+                    <div style={{ fontSize: '1.5rem', fontWeight: 600, marginTop: 'var(--space-2)' }}>{money(totalShare)}</div>
                 </div>
             </div>
         </div>

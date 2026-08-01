@@ -1,14 +1,16 @@
 import { useEffect, useState } from 'react';
 import { supabase } from '../lib/supabase';
 import type { Group } from '../types';
-import { Plus, Users, Trash2, Edit2 } from 'lucide-react';
+import { Plus, Trash2, Edit2, ChevronRight } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
+import { useToast } from '../context/ToastContext';
 import { ConfirmModal } from '../components/ConfirmModal';
 
 export function Groups() {
     const { user } = useAuth();
     const navigate = useNavigate();
+    const toast = useToast();
     const [groups, setGroups] = useState<Group[]>([]);
     const [loading, setLoading] = useState(true);
 
@@ -107,7 +109,7 @@ export function Groups() {
             setEditingGroup(null);
         } catch (error) {
             console.error('Error saving group:', error);
-            alert('Failed to save group');
+            toast.error('Failed to save group.');
         } finally {
             setSaving(false);
         }
@@ -120,13 +122,21 @@ export function Groups() {
             if (error) throw error;
             setGroups(groups.filter(g => g.id !== groupToDelete.id));
             setGroupToDelete(null);
+            toast.success('Group deleted.');
         } catch (error) {
             console.error('Error deleting group:', error);
-            alert('Failed to delete group. Ensure you are the creator.');
+            toast.error('Could not delete — only the creator can.');
         }
     }
 
-    if (loading) return <div>Loading groups...</div>;
+    if (loading) return (
+        <div className="animate-fade-in">
+            <div className="page-head"><div className="page-head__titles"><h1>Your groups</h1></div></div>
+            <div className="stagger" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: 'var(--space-4)' }}>
+                {[0, 1, 2].map(i => <div key={i} className="skeleton" style={{ height: 92 }} />)}
+            </div>
+        </div>
+    );
 
     return (
         <div>
@@ -138,12 +148,17 @@ export function Groups() {
                 onCancel={() => setGroupToDelete(null)}
             />
 
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 'var(--space-6)', flexWrap: 'wrap', gap: 'var(--space-3)' }}>
-                <h1 className="text-title">Your Groups</h1>
-                <button className="btn btn-primary" onClick={openCreateModal}>
-                    <Plus size={20} />
-                    Create Group
-                </button>
+            <div className="page-head">
+                <div className="page-head__titles">
+                    <h1>Your groups</h1>
+                    <p>Trips, flats, dinners — a shared ledger for each crew.</p>
+                </div>
+                <div className="page-head__actions">
+                    <button className="btn btn-primary" onClick={openCreateModal}>
+                        <Plus size={18} />
+                        New group
+                    </button>
+                </div>
             </div>
 
             {showModal && (
@@ -151,9 +166,9 @@ export function Groups() {
                     <h3 className="text-title" style={{ fontSize: '1.1rem', marginBottom: 'var(--space-4)' }}>
                         {editingGroup ? 'Edit Group' : 'Create New Group'}
                     </h3>
-                    <form onSubmit={handleSaveGroup} style={{ display: 'flex', gap: 'var(--space-4)', alignItems: 'flex-end' }}>
-                        <div style={{ flex: 1 }}>
-                            <label style={{ display: 'block', marginBottom: 'var(--space-2)' }}>Group Name</label>
+                    <form onSubmit={handleSaveGroup} style={{ display: 'flex', gap: 'var(--space-3)', alignItems: 'flex-end', flexWrap: 'wrap' }}>
+                        <div style={{ flex: '1 1 200px' }}>
+                            <label style={{ display: 'block', marginBottom: 'var(--space-2)', fontSize: 'var(--text-sm)' }}>Group name</label>
                             <input
                                 type="text"
                                 className="input"
@@ -184,68 +199,41 @@ export function Groups() {
                 </div>
             ) : (
                 <div className="stagger" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: 'var(--space-4)' }}>
-                    {groups.map((group) => (
-                        <div
-                            key={group.id}
-                            className="card group-card"
-                            style={{
-                                cursor: 'pointer',
-                                transition: 'transform 0.2s',
-                                position: 'relative'
-                            }}
-                            onClick={() => navigate(`/groups/${group.id}`)}
-                            onMouseEnter={(e) => e.currentTarget.style.transform = 'translateY(-4px)'}
-                            onMouseLeave={(e) => e.currentTarget.style.transform = 'translateY(0)'}
-                        >
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-3)', marginBottom: 'var(--space-2)', paddingRight: group.created_by === user?.id ? '56px' : 0 }}>
-                                <div style={{ width: 40, height: 40, flexShrink: 0, borderRadius: 'var(--radius-full)', background: 'var(--color-surface-hover)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                                    <Users size={20} />
+                    {groups.map((group) => {
+                        const isOwner = group.created_by === user?.id;
+                        return (
+                            <div
+                                key={group.id}
+                                className="card group-card"
+                                style={{ cursor: 'pointer', position: 'relative' }}
+                                onClick={() => navigate(`/groups/${group.id}`)}
+                            >
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-3)', paddingRight: isOwner ? '52px' : 'var(--space-5)' }}>
+                                    <div className="avatar" style={{ width: 44, height: 44, fontSize: '1.05rem', borderRadius: 'var(--radius-lg)' }}>
+                                        {group.name.charAt(0).toUpperCase() || '?'}
+                                    </div>
+                                    <div style={{ minWidth: 0, flex: 1 }}>
+                                        <h3 style={{ fontWeight: 600, fontSize: '1.05rem', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{group.name}</h3>
+                                        <span className={`chip ${isOwner ? 'chip--primary' : ''}`} style={{ marginTop: 6 }}>
+                                            {isOwner ? 'You created this' : 'Shared with you'}
+                                        </span>
+                                    </div>
+                                    <ChevronRight size={18} style={{ color: 'var(--color-text-faint)', position: 'absolute', right: 'var(--space-4)', bottom: 'var(--space-4)' }} />
                                 </div>
-                                <div style={{ minWidth: 0, flex: 1 }}>
-                                    <h3 style={{ fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{group.name}</h3>
-                                    <p style={{ fontSize: '0.8rem', color: 'var(--color-text-muted)' }}>ID: {group.id.slice(0, 8)}...</p>
-                                </div>
-                            </div>
 
-                            {/* Actions for Creator */}
-                            {group.created_by === user?.id && (
-                                <div style={{ position: 'absolute', top: 'var(--space-4)', right: 'var(--space-4)', display: 'flex', gap: 'var(--space-1)' }}>
-                                    <button
-                                        onClick={(e) => {
-                                            e.stopPropagation();
-                                            openEditModal(group);
-                                        }}
-                                        style={{
-                                            color: 'var(--color-text-muted)',
-                                            padding: '4px',
-                                            borderRadius: 'var(--radius-sm)'
-                                        }}
-                                        title="Edit Group"
-                                        onMouseEnter={(e) => e.currentTarget.style.color = 'var(--color-primary)'}
-                                        onMouseLeave={(e) => e.currentTarget.style.color = 'var(--color-text-muted)'}
-                                    >
-                                        <Edit2 size={16} />
-                                    </button>
-                                    <button
-                                        onClick={(e) => {
-                                            e.stopPropagation();
-                                            setGroupToDelete(group);
-                                        }}
-                                        style={{
-                                            color: 'var(--color-text-muted)',
-                                            padding: '4px',
-                                            borderRadius: 'var(--radius-sm)'
-                                        }}
-                                        title="Delete Group"
-                                        onMouseEnter={(e) => e.currentTarget.style.color = 'var(--color-danger)'}
-                                        onMouseLeave={(e) => e.currentTarget.style.color = 'var(--color-text-muted)'}
-                                    >
-                                        <Trash2 size={16} />
-                                    </button>
-                                </div>
-                            )}
-                        </div>
-                    ))}
+                                {isOwner && (
+                                    <div style={{ position: 'absolute', top: 'var(--space-3)', right: 'var(--space-3)', display: 'flex', gap: 2 }}>
+                                        <button className="icon-btn" onClick={(e) => { e.stopPropagation(); openEditModal(group); }} title="Rename group">
+                                            <Edit2 size={15} />
+                                        </button>
+                                        <button className="icon-btn danger" onClick={(e) => { e.stopPropagation(); setGroupToDelete(group); }} title="Delete group">
+                                            <Trash2 size={15} />
+                                        </button>
+                                    </div>
+                                )}
+                            </div>
+                        );
+                    })}
                 </div>
             )}
         </div>

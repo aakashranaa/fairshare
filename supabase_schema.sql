@@ -173,3 +173,87 @@ create policy comments_delete on comments for delete using (user_id = auth.uid()
 create index if not exists comments_expense_idx on comments(expense_id, created_at);
 
 alter table expenses add column if not exists settle_method text;  -- cash | upi | bank
+
+-- ── Full roadmap (P1–P3): currency, receipts, multi-payer, itemization,
+--    recurring, invites, archive, storage ─────────────────────────────────
+alter table expenses add column if not exists currency text default 'INR';
+alter table expenses add column if not exists original_amount numeric;
+alter table expenses add column if not exists fx_rate numeric;
+alter table expenses add column if not exists receipt_url text;
+alter table expenses add column if not exists payers jsonb;   -- [{user_id,amount}] · null = single paid_by
+alter table expenses add column if not exists items jsonb;    -- [{desc,amount,participants[]}] itemized bills
+alter table groups add column if not exists currency text default 'INR';
+alter table groups add column if not exists archived boolean not null default false;
+
+create table if not exists recurring_expenses (
+  id uuid primary key default gen_random_uuid(),
+  group_id uuid not null references groups(id) on delete cascade,
+  created_by uuid references profiles(id) on delete set null,
+  paid_by uuid references profiles(id),
+  description text not null,
+  amount numeric(12,2) not null check (amount >= 0),
+  category text default 'general',
+  cadence text not null default 'monthly',   -- weekly | monthly
+  next_due date not null,
+  active boolean not null default true,
+  created_at timestamptz default now()
+);
+alter table recurring_expenses enable row level security;
+drop policy if exists recur_select on recurring_expenses;
+create policy recur_select on recurring_expenses for select using (is_group_member(group_id));
+drop policy if exists recur_insert on recurring_expenses;
+create policy recur_insert on recurring_expenses for insert with check (is_group_member(group_id));
+drop policy if exists recur_update on recurring_expenses;
+create policy recur_update on recurring_expenses for update using (is_group_member(group_id)) with check (is_group_member(group_id));
+drop policy if exists recur_delete on recurring_expenses;
+create policy recur_delete on recurring_expenses for delete using (is_group_member(group_id));
+create index if not exists recurring_group_idx on recurring_expenses(group_id, next_due);
+
+create table if not exists group_invites (
+  token uuid primary key default gen_random_uuid(),
+  group_id uuid not null references groups(id) on delete cascade,
+  created_by uuid references profiles(id) on delete set null,
+  created_at timestamptz default now(),
+  expires_at timestamptz
+);
+alter table group_invites enable row level security;
+drop policy if exists inv_select on group_invites;
+create policy inv_select on group_invites for select using (is_group_member(group_id));
+drop policy if exists inv_insert on group_invites;
+create policy inv_insert on group_invites for insert with check (is_group_member(group_id) and created_by = auth.uid());
+drop policy if exists inv_delete on group_invites;
+create policy inv_delete on group_invites for delete using (is_group_member(group_id));
+
+-- Safe token-gated join (SECURITY DEFINER bypasses creator-only gm_insert only for a valid token).
+create or replace function public.join_group_via_invite(invite_token uuid)
+returns uuid language plpgsql security definer set search_path = public as $$
+declare gid uuid; exp timestamptz;
+begin
+  select group_id, expires_at into gid, exp from group_invites where token = invite_token;
+  if gid is null then return null; end if;
+  if exp is not null and exp < now() then return null; end if;
+  insert into group_members (group_id, user_id) values (gid, auth.uid())
+    on conflict (group_id, user_id) do nothing;
+  return gid;
+end;
+$$;
+grant execute on function public.join_group_via_invite(uuid) to authenticated;
+
+create or replace function public.invite_group_name(invite_token uuid)
+returns text language plpgsql security definer set search_path = public as $$
+declare nm text; exp timestamptz;
+begin
+  select g.name, gi.expires_at into nm, exp
+    from group_invites gi join groups g on g.id = gi.group_id where gi.token = invite_token;
+  if nm is null then return null; end if;
+  if exp is not null and exp < now() then return null; end if;
+  return nm;
+end;
+$$;
+grant execute on function public.invite_group_name(uuid) to authenticated;
+
+insert into storage.buckets (id, name, public) values ('receipts', 'receipts', true) on conflict (id) do nothing;
+drop policy if exists "receipts public read" on storage.objects;
+create policy "receipts public read" on storage.objects for select using (bucket_id = 'receipts');
+drop policy if exists "receipts auth insert" on storage.objects;
+create policy "receipts auth insert" on storage.objects for insert with check (bucket_id = 'receipts' and auth.uid() is not null);
