@@ -2,7 +2,7 @@ import { supabase } from './supabase';
 
 export type ActivityType =
     | 'expense_added' | 'expense_edited' | 'expense_deleted'
-    | 'settled' | 'member_added' | 'comment_added';
+    | 'settled' | 'member_added' | 'member_removed' | 'comment_added';
 
 /** Append an event to a group's activity feed. Best-effort — never blocks the action. */
 export async function logActivity(

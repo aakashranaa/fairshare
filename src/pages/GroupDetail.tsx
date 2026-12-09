@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useParams, Link } from 'react-router-dom';
+import { useParams, Link, useNavigate } from 'react-router-dom';
 import {
     Plus, ArrowLeft, ArrowRight, Trash2, Edit2, Mail, MessageCircle, Search, Link2, Share2,
-    Download, HandCoins, CloudOff, MoreHorizontal, UserPlus, Undo2, X,
+    Download, HandCoins, CloudOff, MoreHorizontal, UserPlus, Undo2, X, Crown, LogOut, ChevronRight,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import type { Profile } from '../types';
@@ -69,6 +69,9 @@ export function GroupDetail() {
     const [toDelete, setToDelete] = useState<ExpenseRow | null>(null);
     const [menuOpen, setMenuOpen] = useState(false);
     const [addMemberOpen, setAddMemberOpen] = useState(false);
+    const [membersOpen, setMembersOpen] = useState(false);
+    const [toRemove, setToRemove] = useState<Profile | null>(null);
+    const navigate = useNavigate();
     const [memberQuery, setMemberQuery] = useState('');
     const [memberResults, setMemberResults] = useState<Profile[]>([]);
     const [notifying, setNotifying] = useState(false);
@@ -238,6 +241,26 @@ export function GroupDetail() {
         load();
     }
 
+    async function confirmRemove() {
+        const p = toRemove;
+        setToRemove(null);
+        if (!p || !groupId || !bundle) return;
+        if (offline) { toast.error('You need a connection to change members.'); return; }
+        const leaving = p.id === me;
+        const { data: gone, error } = await supabase.from('group_members').delete()
+            .eq('group_id', groupId).eq('user_id', p.id).select('user_id');
+        if (error || !gone?.length) {
+            toast.error(leaving ? 'Could not leave the group.' : 'Could not remove — only the group admin can remove people.');
+            return;
+        }
+        const name = p.full_name || p.email || 'a member';
+        logActivity(groupId, me, 'member_removed', leaving ? 'left the group' : `removed ${name}`);
+        if (leaving) { toast.success(`You left ${bundle.group.name}.`); navigate('/groups'); return; }
+        toast.success(`${first(name)} removed.`);
+        setBundle(prev => prev ? { ...prev, members: prev.members.filter(x => x.id !== p.id) } : prev);
+        load();
+    }
+
     async function openComments(e: ExpenseRow) {
         setCommentExpense(e); setComments([]); setCommentBody(''); setCommentsLoading(true);
         const { data: rows } = await supabase.from('comments')
@@ -305,12 +328,30 @@ export function GroupDetail() {
     const maxDay = Math.max(1, ...dayTotals.map(d => d.total));
     const myShare = data.stats[me]?.share || 0;
     const payments = data.expenses.filter(e => e.is_settlement);
+    const isAdmin = group.created_by === me;
+    const adminFirst = [...members].sort((a, b) => (b.id === group.created_by ? 1 : 0) - (a.id === group.created_by ? 1 : 0));
+    const removeBlock = (m: Profile) => {
+        const b = data.balances[m.id] || 0;
+        if (Math.abs(b) >= 0.005) {
+            const you = m.id === me;
+            const verb = b > 0 ? (you ? 'still get back' : 'still gets back') : (you ? 'still owe' : 'still owes');
+            return `${you ? 'You' : first(m.full_name || m.email)} ${verb} ${fmt(Math.abs(b))}. Settle up first.`;
+        }
+        return null;
+    };
 
     return (
         <div className="group-page">
             <ConfirmModal isOpen={!!toDelete} title={toDelete?.is_settlement ? 'Remove payment?' : 'Delete expense?'}
                 message={toDelete?.is_settlement ? 'The amount will count as owed again.' : `"${toDelete?.description}" will be removed for everyone in the group.`}
                 onConfirm={confirmDelete} onCancel={() => setToDelete(null)} />
+
+            <ConfirmModal isOpen={!!toRemove} title={toRemove?.id === me ? 'Leave group?' : 'Remove member?'}
+                message={toRemove?.id === me
+                    ? `You'll no longer see "${group.name}". Someone can add you back later.`
+                    : `${toRemove?.full_name || toRemove?.email} will be removed from "${group.name}". Their past expenses stay in the history.`}
+                onConfirm={confirmRemove} onCancel={() => setToRemove(null)}
+                confirmLabel={toRemove?.id === me ? 'Leave' : 'Remove'} />
 
             <Link to="/groups" className="back-link"><ArrowLeft size={16} /> Groups</Link>
 
@@ -326,10 +367,11 @@ export function GroupDetail() {
                 <div className="hero__top">
                     <div style={{ minWidth: 0 }}>
                         <h1 className="hero__title">{group.name}</h1>
-                        <div className="avatar-stack" title={members.map(m => m.full_name || m.email).join(', ')}>
+                        <button type="button" className="avatar-stack avatar-stack--btn" onClick={() => setMembersOpen(true)} aria-label="See group members">
                             {members.slice(0, 6).map(m => <Avatar key={m.id} name={m.full_name || m.email} id={m.id} size={26} />)}
                             <span className="avatar-stack__count">{members.length} {members.length === 1 ? 'member' : 'members'}</span>
-                        </div>
+                            <ChevronRight size={16} className="avatar-stack__chev" />
+                        </button>
                     </div>
                     <div className="hero__menu">
                         <button className="icon-btn" onClick={() => setMenuOpen(o => !o)} aria-label="More actions"><MoreHorizontal size={20} /></button>
@@ -501,8 +543,7 @@ export function GroupDetail() {
                         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                             <h2 className="card-title">Members</h2>
                             <div style={{ display: 'flex', gap: 6 }}>
-                                {group.created_by === me && <button className="btn btn-secondary btn-sm" onClick={() => setAddMemberOpen(true)}><UserPlus size={15} /> Add</button>}
-                                <button className="btn btn-secondary btn-sm" onClick={invite}><Link2 size={15} /> Invite link</button>
+                                <button className="btn btn-secondary btn-sm" onClick={() => setMembersOpen(true)}>{isAdmin ? 'Manage' : 'View all'}</button>
                             </div>
                         </div>
                         <div className="member-list">
@@ -616,6 +657,54 @@ export function GroupDetail() {
 
             <SettleSheet open={settleOpen} onClose={() => setSettleOpen(false)} groupId={group.id} members={members} meId={me}
                 preset={settlePreset} onSaved={q => afterSave(q ? 'queued' : 'saved', 'Payment recorded')} />
+
+            <Sheet open={membersOpen} onClose={() => setMembersOpen(false)} title="Members"
+                subtitle={`${members.length} ${members.length === 1 ? 'person' : 'people'} in ${group.name}`}>
+                <div className="form-stack">
+                    {isAdmin && (
+                        <div className="member-actions">
+                            <button className="btn btn-primary" onClick={() => { setMembersOpen(false); setAddMemberOpen(true); }}><UserPlus size={16} /> Add member</button>
+                            <button className="btn btn-secondary" onClick={() => { setMembersOpen(false); invite(); }}><Link2 size={16} /> Invite link</button>
+                        </div>
+                    )}
+                    {!isAdmin && <button className="btn btn-secondary" onClick={() => { setMembersOpen(false); invite(); }}><Link2 size={16} /> Share invite link</button>}
+                    <div className="member-list">
+                        {adminFirst.map(m => {
+                            const b = data.balances[m.id] || 0;
+                            const canRemove = isAdmin && m.id !== me;
+                            const block = removeBlock(m);
+                            return (
+                                <div key={m.id} className="member-row">
+                                    <Avatar name={m.full_name || m.email} id={m.id} size={38} />
+                                    <div className="exp-main">
+                                        <div className="exp-title">
+                                            {m.full_name || m.email}{m.id === me ? ' (you)' : ''}
+                                            {m.id === group.created_by && <span className="role-badge"><Crown size={11} /> Admin</span>}
+                                        </div>
+                                        <div className="exp-sub">
+                                            {Math.abs(b) < 0.005 ? 'settled' : `${b > 0 ? 'gets back' : 'owes'} ${fmt(Math.abs(b))}`}
+                                            {m.full_name && m.email ? ` · ${m.email}` : ''}
+                                        </div>
+                                    </div>
+                                    {canRemove && (
+                                        <button className="icon-btn icon-btn--danger" aria-label={`Remove ${m.full_name || m.email}`}
+                                            onClick={() => block ? toast.error(block) : setToRemove(m)}><X size={18} /></button>
+                                    )}
+                                </div>
+                            );
+                        })}
+                    </div>
+                    {!isAdmin && (
+                        <button className="btn btn-secondary btn-danger-text" onClick={() => {
+                            const me_ = members.find(m => m.id === me);
+                            if (!me_) return;
+                            const block = removeBlock(me_);
+                            if (block) toast.error(block); else { setMembersOpen(false); setToRemove(me_); }
+                        }}><LogOut size={16} /> Leave group</button>
+                    )}
+                    {isAdmin && <div className="hint">Only you (the admin) can add or remove people. Members with money still owed must settle up before they can be removed.</div>}
+                </div>
+            </Sheet>
 
             <Sheet open={addMemberOpen} onClose={() => setAddMemberOpen(false)} title="Add someone"
                 subtitle="Search people who already have a FairShare account. Not signed up yet? Send them an invite link.">

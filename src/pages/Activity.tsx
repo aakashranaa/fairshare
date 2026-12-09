@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../context/AuthContext';
-import { Plus, Pencil, Trash2, ArrowRightLeft, UserPlus, MessageCircle, Activity as ActivityIcon } from 'lucide-react';
+import { Plus, Pencil, Trash2, ArrowRightLeft, UserPlus, UserMinus, MessageCircle, Activity as ActivityIcon } from 'lucide-react';
 import { money } from '../lib/format';
 
 interface Event {
@@ -16,11 +16,11 @@ interface Event {
 
 const ICON: Record<string, typeof Plus> = {
     expense_added: Plus, expense_edited: Pencil, expense_deleted: Trash2,
-    settled: ArrowRightLeft, member_added: UserPlus, comment_added: MessageCircle,
+    settled: ArrowRightLeft, member_added: UserPlus, member_removed: UserMinus, comment_added: MessageCircle,
 };
 const VERB: Record<string, string> = {
     expense_added: 'added', expense_edited: 'edited', expense_deleted: 'deleted',
-    settled: 'settled up', member_added: '', comment_added: 'commented on',
+    settled: 'settled up', member_added: '', member_removed: '', comment_added: 'commented on',
 };
 
 function timeAgo(iso: string): string {
@@ -86,7 +86,7 @@ export function Activity() {
                                 <div style={{ flex: 1, minWidth: 0 }}>
                                     <div style={{ fontSize: '0.92rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                                         <b>{who}</b>{' '}
-                                        {ev.type === 'member_added'
+                                        {ev.type === 'member_added' || ev.type === 'member_removed'
                                             ? <span>{ev.summary}</span>
                                             : <>{verb} {ev.summary && <span style={{ color: 'var(--color-text-muted)' }}>“{ev.summary}”</span>}</>}
                                     </div>

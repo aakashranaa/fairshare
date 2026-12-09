@@ -290,7 +290,7 @@ select.input { appearance: none; -webkit-appearance: none; background-image: non
 }
 
 .animate-fade-in {
-  animation: fadeIn 0.3s ease-out forwards;
+  animation: fadeIn 0.3s ease-out backwards;
 }
 
 .animate-scale-in {
@@ -426,10 +426,10 @@ body {
 /* cards: entrance animation. Lift only on cards meant to be clicked. */
 .card { transition: transform .22s var(--ease-bounce), box-shadow .22s, border-color .22s; }
 .card.lift:hover, .group-card:hover { transform: translateY(-4px); }
-.animate-fade-in { animation: fadeInUp .45s var(--ease-bounce) both; }
+.animate-fade-in { animation: fadeInUp .45s var(--ease-bounce) backwards; }
 
 /* staggered entrance for grids/lists — add class "stagger" to the container */
-.stagger > * { animation: fadeInUp .5s var(--ease-bounce) both; }
+.stagger > * { animation: fadeInUp .5s var(--ease-bounce) backwards; }
 .stagger > *:nth-child(1){animation-delay:.04s}.stagger > *:nth-child(2){animation-delay:.10s}
 .stagger > *:nth-child(3){animation-delay:.16s}.stagger > *:nth-child(4){animation-delay:.22s}
 .stagger > *:nth-child(5){animation-delay:.28s}.stagger > *:nth-child(6){animation-delay:.34s}
@@ -830,3 +830,24 @@ body {
   .input, select.input { font-size: 16px; } /* stops iOS zooming into inputs */
 }
 @media (max-width: 768px) { .toast-stack { bottom: calc(92px + env(safe-area-inset-bottom)); } }
+
+/* ===== MEMBERS SHEET ===== */
+.avatar-stack--btn { background: none; border: 0; padding: 4px 6px 4px 0; cursor: pointer; border-radius: 999px; color: inherit; font: inherit; }
+.avatar-stack--btn:hover .avatar-stack__count, .avatar-stack--btn:focus-visible .avatar-stack__count { color: var(--color-text-main); text-decoration: underline; }
+.avatar-stack__chev { margin-left: 2px; color: var(--color-text-muted); }
+.member-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.role-badge { display: inline-flex; align-items: center; gap: 3px; margin-left: 8px; padding: 1px 7px; border-radius: 999px; font-size: 0.68rem; font-weight: 700; vertical-align: middle; background: rgba(245, 158, 11, 0.15); color: #b45309; }
+[data-theme="dark"] .role-badge { color: #fbbf24; }
+.icon-btn--danger { color: var(--color-text-muted); }
+.icon-btn--danger:hover { color: var(--color-danger); background: var(--color-danger-light); }
+.btn-danger-text { color: var(--color-danger); justify-content: center; }
+
+/* ===== PHONE TAP TARGETS (min ~40px) ===== */
+@media (max-width: 768px), (pointer: coarse) {
+  .segmented button { min-height: 40px; }
+  .cat-chip, .person-chip { min-height: 40px; }
+  .link-btn { min-height: 40px; padding-left: 8px; padding-right: 8px; display: inline-flex; align-items: center; }
+  .chip { min-height: 36px; padding-left: 12px; padding-right: 12px; }
+  .split-row__input { min-height: 40px; }
+}
+.split-row__who { align-self: stretch; min-height: 44px; }
