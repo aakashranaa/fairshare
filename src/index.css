@@ -851,3 +851,12 @@ body {
   .split-row__input { min-height: 40px; }
 }
 .split-row__who { align-self: stretch; min-height: 44px; }
+
+/* ===== PUSH PROMPT ===== */
+.push-card { display: flex; gap: 12px; align-items: flex-start; padding: 14px; margin-bottom: var(--space-3); position: relative; background: var(--color-primary-light); }
+.push-card__icon { width: 38px; height: 38px; flex-shrink: 0; border-radius: 12px; display: grid; place-items: center; color: #fff; background: var(--grad-primary); }
+.push-card__body { flex: 1; min-width: 0; padding-right: 22px; }
+.push-card__title { font-weight: 600; color: var(--color-text-main); }
+.push-card__sub { font-size: var(--text-sm); color: var(--color-text-muted); margin-top: 2px; }
+.push-card__btn { margin-top: 10px; min-height: 40px; }
+.push-card__close { position: absolute; top: 6px; right: 6px; }

@@ -25,6 +25,7 @@ import { ExpenseForm } from '../components/ExpenseForm';
 import { SettleSheet } from '../components/SettleSheet';
 import { Sheet } from '../components/Sheet';
 import { Avatar } from '../components/Avatar';
+import { PushCard, PushMenuItem } from '../components/PushCard';
 
 type Tab = 'expenses' | 'balances' | 'insights';
 
@@ -362,6 +363,8 @@ export function GroupDetail() {
                 <div className="banner"><CloudOff size={16} /> {data.pendingCount} expense{data.pendingCount > 1 ? 's' : ''} waiting to sync…</div>
             )}
 
+            <PushCard />
+
             {/* Hero */}
             <section className="hero card">
                 <div className="hero__top">
@@ -382,6 +385,7 @@ export function GroupDetail() {
                                     <button onClick={invite}><Link2 size={16} /> Invite with a link</button>
                                     <button onClick={shareSummary}><Share2 size={16} /> Share settle-up summary</button>
                                     <button onClick={exportCsv}><Download size={16} /> Export to spreadsheet (CSV)</button>
+                                    <PushMenuItem />
                                     <button onClick={notifyMembers} disabled={notifying}><Mail size={16} /> {notifying ? 'Sending…' : 'Email the group'}</button>
                                 </div>
                             </>

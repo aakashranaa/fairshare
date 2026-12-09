@@ -1,4 +1,5 @@
 import { supabase } from './supabase';
+import { notifyGroup } from './push';
 import { logActivity } from './activity';
 import type { Expense, Group, Profile } from '../types';
 
@@ -110,6 +111,7 @@ async function writeExpense(w: ExpenseWrite, isNew: boolean): Promise<void> {
         throw ins.error;
     }
     logActivity(w.group_id, w.actorId, w.activity, w.summary, Number(w.fields.amount));
+    notifyGroup(w.id, w.activity);
 }
 
 export type SaveResult = 'saved' | 'queued';

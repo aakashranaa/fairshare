@@ -1,7 +1,7 @@
 // FairShare service worker: keeps the app shell available offline so the app
 // opens with no signal. Data (Supabase) is never cached here — the app keeps
 // its own offline copy of each group and an outbox of unsynced expenses.
-const VERSION = 'fs-v2';
+const VERSION = 'fs-v3';
 const SHELL = ['/', '/index.html', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon.svg'];
 
 self.addEventListener('install', (event) => {
@@ -56,4 +56,31 @@ self.addEventListener('fetch', (event) => {
       return hit || net;
     }),
   );
+});
+
+// ---- Phone notifications ----
+self.addEventListener('push', (event) => {
+  let data = {};
+  try { data = event.data ? event.data.json() : {}; } catch { data = { body: event.data && event.data.text() }; }
+  const title = data.title || 'FairShare';
+  event.waitUntil(self.registration.showNotification(title, {
+    body: data.body || 'New activity in your group',
+    icon: '/icons/icon-192.png',
+    badge: '/icons/icon-192.png',
+    tag: data.tag,
+    data: { url: data.url || '/' },
+  }));
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const path = (event.notification.data && event.notification.data.url) || '/';
+  const target = new URL(path, self.location.origin).href;
+  event.waitUntil((async () => {
+    const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    for (const w of wins) {
+      if ('focus' in w) { await w.focus(); if ('navigate' in w) { try { await w.navigate(target); } catch { /* ignore */ } } return; }
+    }
+    await self.clients.openWindow(target);
+  })());
 });

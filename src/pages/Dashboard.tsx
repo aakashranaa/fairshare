@@ -6,6 +6,7 @@ import { useAuth } from '../context/AuthContext';
 import { money } from '../lib/format';
 import { netBalances } from '../utils/balances';
 import { isNetworkError } from '../lib/groupData';
+import { PushCard } from '../components/PushCard';
 
 interface GroupBalance { id: string; name: string; balance: number; total: number; members: number }
 const CACHE = 'fs-dashboard';
@@ -77,6 +78,7 @@ export function Dashboard() {
 
     return (
         <div className="animate-fade-in stack">
+            <PushCard />
             <div>
                 <h1 className="greeting">{greet}, <span className="accent">{firstName}</span> <span className="wave">👋</span></h1>
                 <p className="text-subtitle" style={{ marginTop: 4 }}>

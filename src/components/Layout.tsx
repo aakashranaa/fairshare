@@ -5,6 +5,7 @@ import { useTheme } from '../lib/theme';
 import { Logo } from './Logo';
 import { useEffect, useState } from 'react';
 import { flushOutbox } from '../lib/groupData';
+import { refreshPush } from '../lib/push';
 import { useToast } from '../context/ToastContext';
 
 export function Layout() {
@@ -28,6 +29,9 @@ export function Layout() {
         sync();
         return () => { window.removeEventListener('online', up); window.removeEventListener('offline', down); };
     }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+    // Keep this phone's notification subscription linked to whoever is signed in.
+    useEffect(() => { if (user?.id) refreshPush(user.id); }, [user?.id]);
 
     const navItems = [
         { icon: LayoutDashboard, label: 'Dashboard', path: '/' },
