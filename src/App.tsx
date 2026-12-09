@@ -8,6 +8,7 @@ import { GroupDetail } from './pages/GroupDetail';
 import { Expenses } from './pages/Expenses';
 import { Activity } from './pages/Activity';
 import { Join } from './pages/Join';
+import { Guide } from './pages/Guide';
 import { useAuth } from './context/AuthContext';
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
@@ -37,6 +38,7 @@ function App() {
         <Route path="groups/:groupId" element={<GroupDetail />} />
         <Route path="expenses" element={<Expenses />} />
         <Route path="activity" element={<Activity />} />
+        <Route path="guide" element={<Guide />} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>

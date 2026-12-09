@@ -1,5 +1,5 @@
 import { Outlet, Link, useLocation } from 'react-router-dom';
-import { LayoutDashboard, Users, CreditCard, LogOut, Receipt, User, Moon, Sun } from 'lucide-react';
+import { LayoutDashboard, Users, CreditCard, LogOut, Receipt, User, Moon, Sun, Mountain } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../lib/theme';
 import { Logo } from './Logo';
@@ -38,6 +38,7 @@ export function Layout() {
         { icon: Users, label: 'Groups', path: '/groups' },
         { icon: Receipt, label: 'Expenses', path: '/expenses' },
         { icon: CreditCard, label: 'Activity', path: '/activity' },
+        { icon: Mountain, label: 'Trek', path: '/guide' },
     ];
 
     return (
