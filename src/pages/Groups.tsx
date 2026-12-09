@@ -102,6 +102,8 @@ export function Groups() {
                 if (memberError) throw memberError;
 
                 setGroups([groupData, ...groups]);
+                toast.success('Group created — now invite your friends.');
+                navigate(`/groups/${groupData.id}`);
             }
 
             setShowModal(false);
@@ -172,7 +174,7 @@ export function Groups() {
                             <input
                                 type="text"
                                 className="input"
-                                placeholder="e.g. Summer Trip 2024"
+                                placeholder="e.g. Nepal Trip 🏔️"
                                 value={groupName}
                                 onChange={(e) => setGroupName(e.target.value)}
                                 autoFocus

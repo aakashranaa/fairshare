@@ -1,23 +1,32 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
+import {
+    Plus, ArrowLeft, ArrowRight, Trash2, Edit2, Mail, MessageCircle, Search, Link2, Share2,
+    Download, HandCoins, CloudOff, MoreHorizontal, UserPlus, Undo2, X,
+} from 'lucide-react';
 import { supabase } from '../lib/supabase';
-import type { Group, Expense, Profile } from '../types';
-import { Plus, UserPlus, ArrowLeft, ArrowRight, Trash2, Edit2, Mail, MessageCircle, X } from 'lucide-react';
+import type { Profile } from '../types';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
-import { simplifyDebts, type SimplifiedDebt } from '../utils/simplify';
-import { computeSplits, sumValues } from '../utils/splits';
+import { planTransfers } from '../utils/simplify';
+import { netBalances, spendStats } from '../utils/balances';
 import { logActivity } from '../lib/activity';
-import { CATEGORIES, catIcon } from '../lib/categories';
+import { CATEGORIES, catColor, catIcon, catLabel } from '../lib/categories';
 import { money } from '../lib/format';
-import type { SplitType } from '../types';
+import { currencyInfo, fmtCurrency, fromInr, loadCurrencyPref } from '../lib/currency';
+import { isMissingSchema } from '../lib/features';
+import {
+    discardPending, fetchGroupBundle, flushOutbox, isNetworkError, loadCachedBundle, pendingAsRows,
+    type ExpenseRow, type GroupBundle,
+} from '../lib/groupData';
+import { downloadText, expensesCsv, settleUpText, shareText } from '../lib/export';
 import { ConfirmModal } from '../components/ConfirmModal';
+import { ExpenseForm } from '../components/ExpenseForm';
+import { SettleSheet } from '../components/SettleSheet';
+import { Sheet } from '../components/Sheet';
+import { Avatar } from '../components/Avatar';
 
-const todayStr = () => new Date().toISOString().slice(0, 10);
-
-interface GroupMember extends Profile {
-    // Joined table properties
-}
+type Tab = 'expenses' | 'balances' | 'insights';
 
 interface Comment {
     id: string;
@@ -27,408 +36,170 @@ interface Comment {
     profiles?: { full_name: string | null } | null;
 }
 
+const dayLabel = (iso: string) => {
+    const d = new Date(iso + 'T00:00:00');
+    const today = new Date(); today.setHours(0, 0, 0, 0);
+    const diff = Math.round((today.getTime() - d.getTime()) / 86400000);
+    if (diff === 0) return 'Today';
+    if (diff === 1) return 'Yesterday';
+    return d.toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' });
+};
+const expDay = (e: ExpenseRow) => e.expense_date || e.created_at.slice(0, 10);
+const first = (s?: string | null) => (s || 'Member').split(' ')[0];
+
 export function GroupDetail() {
     const { groupId } = useParams<{ groupId: string }>();
     const { user } = useAuth();
     const toast = useToast();
+    const me = user?.id || '';
 
-    const [group, setGroup] = useState<Group | null>(null);
-    const [members, setMembers] = useState<GroupMember[]>([]);
-    const [expenses, setExpenses] = useState<Expense[]>([]);
-    const [debts, setDebts] = useState<SimplifiedDebt[]>([]);
+    const [bundle, setBundle] = useState<GroupBundle | null>(null);
     const [loading, setLoading] = useState(true);
+    const [offline, setOffline] = useState(false);
+    const [notFound, setNotFound] = useState(false);
+    const [outboxTick, setOutboxTick] = useState(0);
+    const [tab, setTab] = useState<Tab>('expenses');
+    const [query, setQuery] = useState('');
+    const [catFilter, setCatFilter] = useState('all');
 
-    // Modal states
-    const [showAddMember, setShowAddMember] = useState(false);
-    const [showAddExpense, setShowAddExpense] = useState(false);
-    const [expenseToDelete, setExpenseToDelete] = useState<Expense | null>(null);
-
-    // Form states
-    const [newMemberEmail, setNewMemberEmail] = useState('');
-    const [expenseAmount, setExpenseAmount] = useState('');
-    const [expenseDesc, setExpenseDesc] = useState('');
-    const [expensePaidBy, setExpensePaidBy] = useState<string>('');
-    const [expenseCategory, setExpenseCategory] = useState('general');
-    const [expenseDate, setExpenseDate] = useState(todayStr());
-    const [expenseNotes, setExpenseNotes] = useState('');
-    const [splitType, setSplitType] = useState<SplitType>('equal');
-    // per-member value for exact (₹) / percent (%) / shares — keyed by member id
-    const [splitValues, setSplitValues] = useState<Record<string, string>>({});
-    const [editingExpenseId, setEditingExpenseId] = useState<string | null>(null);
-    const [submitting, setSubmitting] = useState(false);
-    const [settlingTo, setSettlingTo] = useState<string | null>(null);
+    const [formOpen, setFormOpen] = useState(false);
+    const [editing, setEditing] = useState<ExpenseRow | null>(null);
+    const [settleOpen, setSettleOpen] = useState(false);
+    const [settlePreset, setSettlePreset] = useState<{ from: string; to: string; amount: number } | null>(null);
+    const [toDelete, setToDelete] = useState<ExpenseRow | null>(null);
+    const [menuOpen, setMenuOpen] = useState(false);
+    const [addMemberOpen, setAddMemberOpen] = useState(false);
+    const [memberQuery, setMemberQuery] = useState('');
+    const [memberResults, setMemberResults] = useState<Profile[]>([]);
     const [notifying, setNotifying] = useState(false);
-    const [settleDebt, setSettleDebt] = useState<SimplifiedDebt | null>(null);
-    const [settleAmount, setSettleAmount] = useState('');
-    const [settleMethod, setSettleMethod] = useState('upi');
-    const [settleNote, setSettleNote] = useState('');
+    const [showNpr, setShowNpr] = useState(false);
 
-    // Comments (per-expense thread)
-    const [commentExpense, setCommentExpense] = useState<Expense | null>(null);
+    const [commentExpense, setCommentExpense] = useState<ExpenseRow | null>(null);
     const [comments, setComments] = useState<Comment[]>([]);
     const [commentsLoading, setCommentsLoading] = useState(false);
     const [commentBody, setCommentBody] = useState('');
     const [commentSubmitting, setCommentSubmitting] = useState(false);
-    const [commentCounts, setCommentCounts] = useState<Record<string, number>>({});
 
-    // Split Selection State
-    const [selectedMemberIds, setSelectedMemberIds] = useState<Set<string>>(new Set());
-
-    // Initialize selection when opening modal or members change
-    useEffect(() => {
-        if (showAddExpense && !editingExpenseId) {
-            setSelectedMemberIds(new Set(members.map(m => m.id)));
-        }
-    }, [showAddExpense, members, editingExpenseId]);
-
-    function toggleMemberSelection(memberId: string) {
-        const newSet = new Set(selectedMemberIds);
-        if (newSet.has(memberId)) {
-            if (newSet.size > 1) newSet.delete(memberId);
-        } else {
-            newSet.add(memberId);
-        }
-        setSelectedMemberIds(newSet);
-    }
-
-    const [searchResults, setSearchResults] = useState<Profile[]>([]);
-
-    async function searchUsers(query: string) {
-        if (query.length < 2) {
-            setSearchResults([]);
-            return;
-        }
-        const { data } = await supabase
-            .from('profiles')
-            .select('*')
-            .or(`email.ilike.%${query}%,full_name.ilike.%${query}%`)
-            .limit(5);
-
-        // Filter out existing members
-        const existingIds = new Set(members.map(m => m.id));
-        const filtered = (data || []).filter((u: Profile) => !existingIds.has(u.id));
-        setSearchResults(filtered);
-    }
-
-    async function addMemberToGroup(userToAdd: Profile) {
+    const load = useCallback(async () => {
         if (!groupId) return;
         try {
-            const { error } = await supabase
-                .from('group_members')
-                .insert({ group_id: groupId, user_id: userToAdd.id });
-
-            if (error) throw error;
-
-            if (user) logActivity(groupId, user.id, 'member_added', `added ${userToAdd.full_name || userToAdd.email || 'a member'}`);
-            setShowAddMember(false);
-            setNewMemberEmail('');
-            setSearchResults([]);
-            fetchGroupDetails();
+            await flushOutbox();
+            const b = await fetchGroupBundle(groupId);
+            setBundle(b); setOffline(false); setNotFound(false);
         } catch (error) {
-            console.error('Error adding member', error);
-            toast.error('Failed to add member.');
-        }
-    }
-
-    useEffect(() => {
-        if (groupId) {
-            fetchGroupDetails();
-        }
-    }, [groupId]);
-
-    async function fetchGroupDetails() {
-        if (!groupId) return;
-        try {
-            // 1. Fetch Group
-            const { data: groupData, error: groupError } = await supabase
-                .from('groups')
-                .select('*')
-                .eq('id', groupId)
-                .single();
-
-            if (groupError) throw groupError;
-            setGroup(groupData);
-
-            // 2. Fetch Members
-            const { data: memberData, error: memberError } = await supabase
-                .from('group_members')
-                .select('user_id, profiles:user_id (*)')
-                .eq('group_id', groupId);
-
-            if (memberError) throw memberError;
-            const flatMembers = memberData.map((m: any) => m.profiles) as GroupMember[];
-            setMembers(flatMembers);
-
-            // 3. Fetch Expenses
-            const { data: expenseData, error: expenseError } = await supabase
-                .from('expenses')
-                .select('*, profiles:paid_by (full_name)')
-                .eq('group_id', groupId)
-                .order('expense_date', { ascending: false, nullsFirst: false })
-                .order('created_at', { ascending: false });
-
-            if (expenseError) throw expenseError;
-            setExpenses(expenseData || []);
-
-            // 4. Fetch All Splits for this group (needed for simplification logic)
-            // First get all expense IDs
-            const expenseIds = expenseData?.map(e => e.id) || [];
-            if (expenseIds.length > 0) {
-                const { data: splitData, error: splitError } = await supabase
-                    .from('expense_splits')
-                    .select('*')
-                    .in('expense_id', expenseIds);
-
-                if (splitError) throw splitError;
-
-                // Calculate Simplification
-                const simplified = simplifyDebts(expenseData || [], splitData || [], flatMembers);
-                setDebts(simplified);
-
-                // Comment counts per expense (for the 💬 badge on each card)
-                const { data: commentRows } = await supabase
-                    .from('comments')
-                    .select('expense_id')
-                    .in('expense_id', expenseIds);
-                const counts: Record<string, number> = {};
-                (commentRows || []).forEach(c => { counts[c.expense_id] = (counts[c.expense_id] || 0) + 1; });
-                setCommentCounts(counts);
-            } else {
-                setDebts([]);
-                setCommentCounts({});
-            }
-
-        } catch (error) {
-            console.error('Error fetching group details:', error);
+            const cached = loadCachedBundle(groupId);
+            if (isNetworkError(error) && cached) { setBundle(cached); setOffline(true); }
+            else if (isNetworkError(error)) setOffline(true);
+            else { console.error('Error loading group', error); setNotFound(true); }
         } finally {
             setLoading(false);
         }
+    }, [groupId]);
+
+    useEffect(() => {
+        const cached = groupId ? loadCachedBundle(groupId) : null;
+        if (cached) { setBundle(cached); setLoading(false); }   // instant paint, then refresh
+        load();
+    }, [groupId, load]);
+
+    useEffect(() => {
+        const onOnline = () => load();
+        const onOutbox = () => setOutboxTick(t => t + 1);
+        window.addEventListener('online', onOnline);
+        window.addEventListener('fs-outbox', onOutbox);
+        // Pick up changes friends made while the app sat in the background.
+        const onVisible = () => { if (document.visibilityState === 'visible') load(); };
+        document.addEventListener('visibilitychange', onVisible);
+        return () => {
+            window.removeEventListener('online', onOnline);
+            window.removeEventListener('fs-outbox', onOutbox);
+            document.removeEventListener('visibilitychange', onVisible);
+        };
+    }, [load]);
+
+    // ── Derived data ───────────────────────────────────────────────────────
+    const data = useMemo(() => {
+        if (!bundle || !groupId) return null;
+        const pending = pendingAsRows(groupId, bundle.members);
+        const pendingIds = new Set(pending.expenses.map(e => e.id));
+        const expenses = [...pending.expenses, ...bundle.expenses.filter(e => !pendingIds.has(e.id))];
+        const splits = [...pending.splits, ...bundle.splits.filter(s => !pendingIds.has(s.expense_id))];
+        const memberIds = bundle.members.map(m => m.id);
+        const balances = netBalances(expenses, splits, memberIds);
+        const transfers = planTransfers(balances);
+        const stats = spendStats(expenses, splits, memberIds);
+        const real = expenses.filter(e => !e.is_settlement);
+        const total = real.reduce((s, e) => s + Number(e.amount), 0);
+        const splitsByExpense = new Map<string, typeof splits>();
+        splits.forEach(s => { if (!splitsByExpense.has(s.expense_id)) splitsByExpense.set(s.expense_id, []); splitsByExpense.get(s.expense_id)!.push(s); });
+        return { expenses, real, splits, splitsByExpense, balances, transfers, stats, total, pendingCount: pending.expenses.length };
+    }, [bundle, groupId, outboxTick]); // eslint-disable-line react-hooks/exhaustive-deps
+
+    const members = useMemo(() => bundle?.members || [], [bundle]);
+    const byId = useMemo(() => new Map(members.map(m => [m.id, m])), [members]);
+    const nameOf = (id: string) => (id === me ? 'You' : first(byId.get(id)?.full_name || byId.get(id)?.email));
+    const myBalance = data?.balances[me] || 0;
+    const npr = currencyInfo('NPR');
+    const nprRate = groupId ? (loadCurrencyPref(groupId).code === 'NPR' ? loadCurrencyPref(groupId).perInr : npr.perInr) : npr.perInr;
+    const fmt = (inr: number) => (showNpr ? fmtCurrency(fromInr(inr, nprRate), 'NPR') : money(inr));
+
+    // ── Actions ────────────────────────────────────────────────────────────
+    function openAdd() { setEditing(null); setFormOpen(true); }
+    function openEdit(e: ExpenseRow) {
+        if (offline) { toast.error("You're offline — edits need a connection."); return; }
+        setEditing(e); setFormOpen(true);
     }
 
-    async function confirmDeleteExpense() {
-        if (!expenseToDelete) return;
-
-        try {
-            const { error } = await supabase
-                .from('expenses')
-                .delete()
-                .eq('id', expenseToDelete.id);
-
-            if (error) throw error;
-
-            if (groupId && user) logActivity(groupId, user.id, 'expense_deleted', expenseToDelete.description, expenseToDelete.amount);
-            setExpenseToDelete(null);
-            fetchGroupDetails();
-        } catch (error) {
-            console.error('Error deleting expense:', error);
-            toast.error('Failed to delete expense.');
-        }
+    function afterSave(result: 'saved' | 'queued', verb = 'Saved') {
+        if (result === 'queued') toast.toast("📶 You're offline — saved on this phone, will sync automatically.");
+        else toast.success(`${verb} ✓`);
+        setOutboxTick(t => t + 1);
+        load();
     }
 
-    async function handleEditExpense(expense: Expense) {
-        setEditingExpenseId(expense.id);
-        setExpenseDesc(expense.description);
-        setExpenseAmount(expense.amount.toString());
-        setExpensePaidBy(expense.paid_by);
-        setExpenseCategory(expense.category || 'general');
-        setExpenseDate(expense.expense_date || (expense.created_at ? expense.created_at.slice(0, 10) : todayStr()));
-        setExpenseNotes(expense.notes || '');
-
-        // Load existing per-member amounts as EXACT values so editing preserves the
-        // original split (whatever type it was originally entered as).
-        const { data: splits } = await supabase.from('expense_splits').select('user_id, amount_owed').eq('expense_id', expense.id);
-        if (splits && splits.length) {
-            setSelectedMemberIds(new Set(splits.map(s => s.user_id)));
-            setSplitType('exact');
-            setSplitValues(Object.fromEntries(splits.map(s => [s.user_id, String(s.amount_owed)])));
-        } else {
-            setSelectedMemberIds(new Set(members.map(m => m.id)));
-            setSplitType('equal');
-            setSplitValues({});
-        }
-
-        setShowAddExpense(true);
+    async function confirmDelete() {
+        const e = toDelete;
+        if (!e || !groupId) return;
+        setToDelete(null);
+        if (e.pending) { discardPending(e.id); toast.success('Removed.'); return; }
+        const { error } = await supabase.from('expenses').delete().eq('id', e.id);
+        if (error) { toast.error(isNetworkError(error) ? "You're offline — try again when connected." : 'Failed to delete.'); return; }
+        logActivity(groupId, me, 'expense_deleted', e.description, Number(e.amount));
+        toast.success(e.is_settlement ? 'Payment removed.' : 'Expense deleted.');
+        load();
     }
 
-    async function handleAddExpense(e: React.FormEvent) {
-        e.preventDefault();
-        if (!user || !groupId || !expenseAmount || !expenseDesc) return;
-        setSubmitting(true);
-
-        const amount = parseFloat(expenseAmount);
-        // Who actually paid — defaults to you, but can be any group member so
-        // anyone can log an expense on someone else's behalf.
-        const payer = expensePaidBy || user.id;
-
-        // Validate the split BEFORE hitting the DB, so a bad split never half-saves.
-        const participants = members.filter(m => selectedMemberIds.has(m.id));
-        if (participants.length === 0) { toast.error('Pick at least one person to split with.'); setSubmitting(false); return; }
-        const vals = participants.map(m => splitValues[m.id]);
-        if (splitType === 'exact' && Math.abs(sumValues(vals) - amount) > 0.01) {
-            toast.error(`Exact amounts must add up to ₹${amount.toFixed(2)} (currently ₹${sumValues(vals).toFixed(2)}).`); setSubmitting(false); return;
+    async function invite() {
+        if (!groupId || !bundle) return;
+        setMenuOpen(false);
+        const { data: row, error } = await supabase.from('group_invites').insert({ group_id: groupId, created_by: me }).select('token').single();
+        if (error) {
+            toast.error(isMissingSchema(error) ? 'Invite links need the one-time database update (migrations/2026-12-trip.sql).' : 'Could not create an invite link.');
+            return;
         }
-        if (splitType === 'percent' && Math.abs(sumValues(vals) - 100) > 0.01) {
-            toast.error(`Percentages must add up to 100% (currently ${sumValues(vals)}%).`); setSubmitting(false); return;
-        }
-        if (splitType === 'shares' && sumValues(vals) <= 0) {
-            toast.error('Enter at least one share.'); setSubmitting(false); return;
-        }
-
-        try {
-            let expenseId = editingExpenseId;
-            const fields = {
-                amount, description: expenseDesc, paid_by: payer,
-                category: expenseCategory, expense_date: expenseDate || todayStr(), notes: expenseNotes || null,
-            };
-
-            if (editingExpenseId) {
-                const { error: updateError } = await supabase.from('expenses').update(fields).eq('id', editingExpenseId);
-                if (updateError) throw updateError;
-                await supabase.from('expense_splits').delete().eq('expense_id', editingExpenseId);
-            } else {
-                const { data: expenseData, error: expenseError } = await supabase
-                    .from('expenses').insert({ group_id: groupId, ...fields }).select().single();
-                if (expenseError) throw expenseError;
-                expenseId = expenseData.id;
-            }
-
-            if (!expenseId) throw new Error("No expense ID");
-
-            // Compute per-person shares (paise-exact) for the chosen split type.
-            const splitInputs = participants.map(m => ({
-                userId: m.id,
-                value: splitType === 'equal' ? undefined : (Number(splitValues[m.id]) || 0),
-            }));
-            const splitsArray = computeSplits(amount, splitType, splitInputs).map(s => ({
-                expense_id: expenseId!,
-                user_id: s.user_id,
-                amount_owed: s.amount_owed,
-            }));
-
-            const { error: splitError } = await supabase
-                .from('expense_splits')
-                .insert(splitsArray);
-
-            if (splitError) {
-                // Roll back an orphan expense so balances don't silently skew
-                // (a new expense with no splits credits the payer with no debits).
-                if (!editingExpenseId && expenseId) {
-                    await supabase.from('expenses').delete().eq('id', expenseId);
-                }
-                throw splitError;
-            }
-
-            const wasEditing = !!editingExpenseId;
-            logActivity(groupId, user.id, editingExpenseId ? 'expense_edited' : 'expense_added', expenseDesc, amount);
-
-            setExpenseAmount('');
-            setExpenseDesc('');
-            setEditingExpenseId(null);
-            setShowAddExpense(false);
-            toast.success(wasEditing ? 'Expense updated.' : `Added “${expenseDesc}” · ₹${amount.toFixed(2)}`);
-            fetchGroupDetails();
-
-        } catch (error) {
-            console.error('Error saving expense:', error);
-            toast.error('Failed to save expense.');
-        } finally {
-            setSubmitting(false);
-        }
+        const url = `${window.location.origin}/join/${row.token}`;
+        const how = await shareText(`Join "${bundle.group.name}" on FairShare to split our expenses: ${url}`, 'Join on FairShare');
+        if (how === 'copied') toast.success('Invite link copied — paste it in your WhatsApp group.');
     }
 
-    // Record that YOU paid off a debt (cash/UPI outside the app). Modelled as a
-    // settlement expense: you (debtor) "pay" the amount, split fully onto the
-    // creditor — which cancels the debt in the balance math. RLS only lets the
-    // debtor (paid_by = you) record it.
-    async function recordSettlement(debt: SimplifiedDebt, amount: number, method: string, note: string) {
-        if (!user || !groupId || debt.fromUser.id !== user.id) return;
-        if (!(amount > 0) || amount - debt.amount > 0.01) { toast.error(`Enter an amount up to ₹${debt.amount.toFixed(2)}.`); return; }
-        setSettlingTo(debt.toUser.id);
-        try {
-            const methodLabel = method === 'upi' ? 'UPI' : method === 'bank' ? 'bank transfer' : 'cash';
-            const { data: exp, error: expErr } = await supabase
-                .from('expenses')
-                .insert({
-                    group_id: groupId,
-                    paid_by: user.id,
-                    amount,
-                    description: `Settlement to ${debt.toUser.full_name || 'member'}`,
-                    is_settlement: true,
-                    settle_method: method,
-                    notes: note || null,
-                })
-                .select()
-                .single();
-            if (expErr) throw expErr;
-
-            const { error: splitErr } = await supabase
-                .from('expense_splits')
-                .insert({ expense_id: exp.id, user_id: debt.toUser.id, amount_owed: amount });
-            if (splitErr) {
-                await supabase.from('expenses').delete().eq('id', exp.id);
-                throw splitErr;
-            }
-            logActivity(groupId, user.id, 'settled', `paid ${debt.toUser.full_name || 'member'} by ${methodLabel}`, amount);
-            setSettleDebt(null);
-            toast.success(`Settled ₹${amount.toFixed(2)} with ${debt.toUser.full_name || 'member'} 🎉`);
-            fetchGroupDetails();
-        } catch (error) {
-            console.error('Error recording settlement:', error);
-            toast.error('Failed to record settlement.');
-        } finally {
-            setSettlingTo(null);
-        }
+    async function shareSummary() {
+        if (!bundle || !data) return;
+        setMenuOpen(false);
+        const how = await shareText(settleUpText(bundle.group.name, data.total, members, data.stats, data.transfers), bundle.group.name);
+        if (how === 'copied') toast.success('Summary copied — paste it anywhere.');
     }
 
-    // ── Comments ────────────────────────────────────────────────────────────
-    async function openComments(expense: Expense) {
-        setCommentExpense(expense);
-        setComments([]);
-        setCommentBody('');
-        setCommentsLoading(true);
-        try {
-            const { data } = await supabase
-                .from('comments')
-                .select('id, user_id, body, created_at, profiles:user_id(full_name)')
-                .eq('expense_id', expense.id)
-                .order('created_at', { ascending: true });
-            setComments((data || []) as unknown as Comment[]);
-        } catch (e) {
-            console.error('Error loading comments:', e);
-        } finally {
-            setCommentsLoading(false);
-        }
+    function exportCsv() {
+        if (!bundle || !data) return;
+        setMenuOpen(false);
+        const safe = bundle.group.name.replace(/[^\w-]+/g, '_');
+        downloadText(`${safe}_expenses.csv`, expensesCsv(data.expenses, data.splits, members));
     }
 
-    async function postComment() {
-        const body = commentBody.trim();
-        if (!body || !commentExpense || !user || !groupId) return;
-        setCommentSubmitting(true);
-        try {
-            const { data, error } = await supabase
-                .from('comments')
-                .insert({ expense_id: commentExpense.id, group_id: groupId, user_id: user.id, body })
-                .select('id, user_id, body, created_at, profiles:user_id(full_name)')
-                .single();
-            if (error) throw error;
-            setComments(prev => [...prev, data as unknown as Comment]);
-            setCommentCounts(prev => ({ ...prev, [commentExpense.id]: (prev[commentExpense.id] || 0) + 1 }));
-            setCommentBody('');
-            logActivity(groupId, user.id, 'comment_added', commentExpense.description);
-        } catch (e) {
-            console.error('Error posting comment:', e);
-            toast.error('Failed to post comment.');
-        } finally {
-            setCommentSubmitting(false);
-        }
-    }
-
-    // Email the other members a friendly "new expenses — please review" nudge
-    // (not a payment demand). Server verifies membership + sends via Resend.
     async function notifyMembers() {
         if (!groupId) return;
-        const others = members.filter(m => m.id !== user?.id);
-        if (others.length === 0) { toast.error('Add some friends to the group first!'); return; }
+        setMenuOpen(false);
+        if (!members.some(m => m.id !== me)) { toast.error('Add some friends to the group first!'); return; }
         setNotifying(true);
         try {
             const { data: { session } } = await supabase.auth.getSession();
@@ -439,11 +210,8 @@ export function GroupDetail() {
             });
             const out = await res.json();
             if (!res.ok) throw new Error(out.error || 'Failed to send');
-            if (out.sent > 0) {
-                toast.success(`📧 Emailed ${out.sent} ${out.sent === 1 ? 'friend' : 'friends'} to review the expenses!`);
-            } else {
-                toast.error('No emails went out — members may not have a reachable email yet.');
-            }
+            if (out.sent > 0) toast.success(`📧 Emailed ${out.sent} ${out.sent === 1 ? 'friend' : 'friends'}.`);
+            else toast.error('No emails went out — members may not have a reachable email.');
         } catch (e) {
             toast.error(e instanceof Error ? e.message : 'Could not send emails.');
         } finally {
@@ -451,436 +219,445 @@ export function GroupDetail() {
         }
     }
 
+    async function searchUsers(q: string) {
+        setMemberQuery(q);
+        if (q.trim().length < 2) { setMemberResults([]); return; }
+        const safe = q.replace(/[%,()]/g, '');
+        const { data: rows } = await supabase.from('profiles').select('*').or(`email.ilike.%${safe}%,full_name.ilike.%${safe}%`).limit(6);
+        const existing = new Set(members.map(m => m.id));
+        setMemberResults(((rows || []) as Profile[]).filter(p => !existing.has(p.id)));
+    }
+
+    async function addMember(p: Profile) {
+        if (!groupId) return;
+        const { error } = await supabase.from('group_members').insert({ group_id: groupId, user_id: p.id });
+        if (error) { toast.error('Only the group creator can add people directly — share an invite link instead.'); return; }
+        logActivity(groupId, me, 'member_added', `added ${p.full_name || p.email || 'a member'}`);
+        toast.success(`${first(p.full_name || p.email)} added.`);
+        setAddMemberOpen(false); setMemberQuery(''); setMemberResults([]);
+        load();
+    }
+
+    async function openComments(e: ExpenseRow) {
+        setCommentExpense(e); setComments([]); setCommentBody(''); setCommentsLoading(true);
+        const { data: rows } = await supabase.from('comments')
+            .select('id, user_id, body, created_at, profiles:user_id(full_name)')
+            .eq('expense_id', e.id).order('created_at', { ascending: true });
+        setComments((rows || []) as unknown as Comment[]);
+        setCommentsLoading(false);
+    }
+
+    async function postComment() {
+        const body = commentBody.trim();
+        if (!body || !commentExpense || !groupId) return;
+        setCommentSubmitting(true);
+        const { data: row, error } = await supabase.from('comments')
+            .insert({ expense_id: commentExpense.id, group_id: groupId, user_id: me, body })
+            .select('id, user_id, body, created_at, profiles:user_id(full_name)').single();
+        setCommentSubmitting(false);
+        if (error) { toast.error('Failed to post comment.'); return; }
+        setComments(prev => [...prev, row as unknown as Comment]);
+        setCommentBody('');
+        logActivity(groupId, me, 'comment_added', commentExpense.description);
+        load();
+    }
+
+    // ── Render ─────────────────────────────────────────────────────────────
     if (loading) return (
         <div className="animate-fade-in">
             <div className="skeleton" style={{ height: 22, width: 90, marginBottom: 'var(--space-4)' }} />
-            <div className="skeleton" style={{ height: 40, width: '60%', maxWidth: 320, marginBottom: 'var(--space-6)' }} />
-            <div className="skeleton" style={{ height: 200 }} />
+            <div className="skeleton" style={{ height: 130, marginBottom: 'var(--space-4)' }} />
+            <div className="skeleton" style={{ height: 260 }} />
         </div>
     );
-    if (!group) return (
+    if (notFound || !bundle || !data) return (
         <div className="empty-cute animate-fade-in">
-            <div className="emoji">🕵️</div>
-            <h3>Group not found</h3>
-            <p>It may have been deleted, or you're not a member.</p>
+            <div className="emoji">{offline ? '📶' : '🕵️'}</div>
+            <h3>{offline ? "You're offline" : 'Group not found'}</h3>
+            <p>{offline ? 'Open this group once while online and it will be available offline after that.' : "It may have been deleted, or you're not a member."}</p>
             <Link to="/groups" className="btn btn-secondary" style={{ marginTop: 'var(--space-4)' }}><ArrowLeft size={16} /> Back to groups</Link>
         </div>
     );
 
-    const visibleExpenses = expenses.filter(e => !e.is_settlement);
+    const { group } = bundle;
+    const needle = query.trim().toLowerCase();
+    const listed = data.expenses.filter(e => {
+        if (e.is_settlement && catFilter !== 'all') return false;
+        if (catFilter !== 'all' && (e.category || 'general') !== catFilter) return false;
+        if (needle && !`${e.description} ${e.notes || ''} ${byId.get(e.paid_by)?.full_name || ''}`.toLowerCase().includes(needle)) return false;
+        return true;
+    });
+    const days: { day: string; items: ExpenseRow[]; total: number }[] = [];
+    listed.forEach(e => {
+        const d = expDay(e);
+        let bucket = days.find(x => x.day === d);
+        if (!bucket) { bucket = { day: d, items: [], total: 0 }; days.push(bucket); }
+        bucket.items.push(e);
+        if (!e.is_settlement) bucket.total += Number(e.amount);
+    });
+    days.sort((a, b) => b.day.localeCompare(a.day));
+
+    const presentCats = CATEGORIES.filter(c => data.real.some(e => (e.category || 'general') === c.key));
+    const catTotals = presentCats.map(c => ({ ...c, total: data.real.filter(e => (e.category || 'general') === c.key).reduce((s, e) => s + Number(e.amount), 0) }))
+        .sort((a, b) => b.total - a.total);
+    const maxCat = Math.max(1, ...catTotals.map(c => c.total));
+    const dayTotals = [...new Set(data.real.map(expDay))].sort().map(d => ({ d, total: data.real.filter(e => expDay(e) === d).reduce((s, e) => s + Number(e.amount), 0) }));
+    const maxDay = Math.max(1, ...dayTotals.map(d => d.total));
+    const myShare = data.stats[me]?.share || 0;
+    const payments = data.expenses.filter(e => e.is_settlement);
 
     return (
-        <div>
-            <ConfirmModal
-                isOpen={!!expenseToDelete}
-                title="Delete Expense"
-                message="Are you sure you want to delete this expense? This action cannot be undone."
-                onConfirm={confirmDeleteExpense}
-                onCancel={() => setExpenseToDelete(null)}
-            />
+        <div className="group-page">
+            <ConfirmModal isOpen={!!toDelete} title={toDelete?.is_settlement ? 'Remove payment?' : 'Delete expense?'}
+                message={toDelete?.is_settlement ? 'The amount will count as owed again.' : `"${toDelete?.description}" will be removed for everyone in the group.`}
+                onConfirm={confirmDelete} onCancel={() => setToDelete(null)} />
 
-            {/* Settle-up modal — method + partial amount + note */}
-            {settleDebt && (
-                <div onClick={() => setSettleDebt(null)} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.4)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100, padding: 'var(--space-4)' }}>
-                    <div className="card animate-scale-in" onClick={e => e.stopPropagation()} style={{ width: '100%', maxWidth: 400 }}>
-                        <h3 style={{ marginBottom: 'var(--space-1)' }}>Settle up</h3>
-                        <p style={{ fontSize: '0.9rem', color: 'var(--color-text-muted)', marginBottom: 'var(--space-4)' }}>
-                            Record that you paid <b>{settleDebt.toUser.full_name || 'member'}</b>. You owe {money(settleDebt.amount)}.
-                        </p>
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-3)' }}>
-                            <div>
-                                <label style={{ display: 'block', marginBottom: 'var(--space-1)' }}>Amount</label>
-                                <input type="number" className="input" step="0.01" min="0" max={settleDebt.amount} value={settleAmount} onChange={e => setSettleAmount(e.target.value)} />
-                                {Number(settleAmount) < settleDebt.amount - 0.01 && <div style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', marginTop: 4 }}>Partial — {money(settleDebt.amount - Number(settleAmount))} will remain.</div>}
-                            </div>
-                            <div>
-                                <label style={{ display: 'block', marginBottom: 'var(--space-1)' }}>Method</label>
-                                <div style={{ display: 'flex', gap: 4, background: 'var(--color-surface-hover)', borderRadius: 'var(--radius-md)', padding: 4 }}>
-                                    {[['upi', 'UPI'], ['cash', 'Cash'], ['bank', 'Bank']].map(([m, label]) => (
-                                        <button key={m} type="button" onClick={() => setSettleMethod(m)}
-                                            style={{ flex: 1, padding: '7px 4px', fontSize: '0.85rem', borderRadius: 'var(--radius-sm)', fontWeight: settleMethod === m ? 600 : 500, background: settleMethod === m ? 'var(--color-surface)' : 'transparent', color: settleMethod === m ? 'var(--color-primary)' : 'var(--color-text-muted)', boxShadow: settleMethod === m ? 'var(--shadow-sm)' : 'none' }}>{label}</button>
-                                    ))}
-                                </div>
-                            </div>
-                            <div>
-                                <label style={{ display: 'block', marginBottom: 'var(--space-1)' }}>Note <span style={{ color: 'var(--color-text-muted)', fontWeight: 400 }}>(optional)</span></label>
-                                <input type="text" className="input" placeholder="e.g. UPI ref 4471" value={settleNote} onChange={e => setSettleNote(e.target.value)} />
-                            </div>
-                            <div style={{ display: 'flex', gap: 'var(--space-2)', marginTop: 'var(--space-1)' }}>
-                                <button className="btn btn-primary" disabled={settlingTo === settleDebt.toUser.id} onClick={() => recordSettlement(settleDebt, Number(settleAmount), settleMethod, settleNote)}>
-                                    {settlingTo === settleDebt.toUser.id ? 'Recording…' : 'Record payment'}
-                                </button>
-                                <button className="btn btn-secondary" onClick={() => setSettleDebt(null)}>Cancel</button>
-                            </div>
-                        </div>
-                    </div>
-                </div>
+            <Link to="/groups" className="back-link"><ArrowLeft size={16} /> Groups</Link>
+
+            {offline && (
+                <div className="banner banner--warn"><CloudOff size={16} /> Offline — showing saved data. New expenses are kept on this phone and sync when you're back online.</div>
+            )}
+            {!offline && data.pendingCount > 0 && (
+                <div className="banner"><CloudOff size={16} /> {data.pendingCount} expense{data.pendingCount > 1 ? 's' : ''} waiting to sync…</div>
             )}
 
-            {/* Comment thread modal */}
-            {commentExpense && (
-                <div onClick={() => setCommentExpense(null)} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.4)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100, padding: 'var(--space-4)' }}>
-                    <div className="card animate-scale-in" onClick={e => e.stopPropagation()} style={{ width: '100%', maxWidth: 440, display: 'flex', flexDirection: 'column', maxHeight: '80vh' }}>
-                        <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 'var(--space-2)', marginBottom: 'var(--space-3)' }}>
-                            <div style={{ minWidth: 0 }}>
-                                <h3 style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{commentExpense.description}</h3>
-                                <p style={{ fontSize: '0.85rem', color: 'var(--color-text-muted)' }}>{money(commentExpense.amount)} · comments</p>
-                            </div>
-                            <button onClick={() => setCommentExpense(null)} style={{ color: 'var(--color-text-muted)', padding: 4 }} title="Close"><X size={18} /></button>
+            {/* Hero */}
+            <section className="hero card">
+                <div className="hero__top">
+                    <div style={{ minWidth: 0 }}>
+                        <h1 className="hero__title">{group.name}</h1>
+                        <div className="avatar-stack" title={members.map(m => m.full_name || m.email).join(', ')}>
+                            {members.slice(0, 6).map(m => <Avatar key={m.id} name={m.full_name || m.email} id={m.id} size={26} />)}
+                            <span className="avatar-stack__count">{members.length} {members.length === 1 ? 'member' : 'members'}</span>
                         </div>
+                    </div>
+                    <div className="hero__menu">
+                        <button className="icon-btn" onClick={() => setMenuOpen(o => !o)} aria-label="More actions"><MoreHorizontal size={20} /></button>
+                        {menuOpen && (
+                            <>
+                                <div className="menu-backdrop" onClick={() => setMenuOpen(false)} />
+                                <div className="menu card">
+                                    <button onClick={invite}><Link2 size={16} /> Invite with a link</button>
+                                    <button onClick={shareSummary}><Share2 size={16} /> Share settle-up summary</button>
+                                    <button onClick={exportCsv}><Download size={16} /> Export to spreadsheet (CSV)</button>
+                                    <button onClick={notifyMembers} disabled={notifying}><Mail size={16} /> {notifying ? 'Sending…' : 'Email the group'}</button>
+                                </div>
+                            </>
+                        )}
+                    </div>
+                </div>
+                <div className="hero__stats">
+                    <div>
+                        <div className="stat-label">{myBalance > 0.004 ? 'You are owed' : myBalance < -0.004 ? 'You owe' : 'Your balance'}</div>
+                        <div className={`stat-big ${myBalance > 0.004 ? 'pos' : myBalance < -0.004 ? 'neg' : ''}`}>
+                            {Math.abs(myBalance) < 0.005 ? 'Settled ✓' : fmt(Math.abs(myBalance))}
+                        </div>
+                    </div>
+                    <div>
+                        <div className="stat-label">Trip total</div>
+                        <div className="stat-mid">{fmt(data.total)}</div>
+                    </div>
+                    <div>
+                        <div className="stat-label">Your share</div>
+                        <div className="stat-mid">{fmt(myShare)}</div>
+                    </div>
+                </div>
+                <div className="hero__actions">
+                    <button className="btn btn-primary" onClick={openAdd}><Plus size={18} /> Add expense</button>
+                    <button className="btn btn-secondary" onClick={() => { setSettlePreset(null); setSettleOpen(true); }}><HandCoins size={18} /> Settle up</button>
+                    <button className="btn btn-secondary hide-sm" onClick={invite}><Link2 size={18} /> Invite</button>
+                </div>
+            </section>
 
-                        <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 'var(--space-3)', minHeight: 60, marginBottom: 'var(--space-3)' }}>
-                            {commentsLoading ? (
-                                <div style={{ fontSize: '0.9rem', color: 'var(--color-text-muted)' }}>Loading…</div>
-                            ) : comments.length === 0 ? (
-                                <div style={{ fontSize: '0.9rem', color: 'var(--color-text-muted)', textAlign: 'center', padding: 'var(--space-6) 0' }}>💬 No comments yet — start the thread.</div>
-                            ) : comments.map(c => {
-                                const mine = c.user_id === user?.id;
-                                return (
-                                    <div key={c.id} style={{ display: 'flex', flexDirection: 'column', alignItems: mine ? 'flex-end' : 'flex-start' }}>
-                                        <div style={{ fontSize: '0.72rem', color: 'var(--color-text-muted)', marginBottom: 2 }}>
-                                            {mine ? 'You' : (c.profiles?.full_name || 'Member')} · {new Date(c.created_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}
+            <div className="tabs-row">
+                <div className="segmented tabs" role="tablist">
+                    {([['expenses', 'Expenses'], ['balances', 'Balances'], ['insights', 'Insights']] as [Tab, string][]).map(([t, l]) => (
+                        <button key={t} role="tab" aria-selected={tab === t} className={tab === t ? 'active' : ''} onClick={() => setTab(t)}>{l}</button>
+                    ))}
+                </div>
+                <button className={`chip ${showNpr ? 'chip--primary' : ''}`} onClick={() => setShowNpr(s => !s)} title="Show amounts in Nepali rupees">
+                    {showNpr ? 'रू NPR' : '₹ INR'}
+                </button>
+            </div>
+
+            {/* ── EXPENSES ── */}
+            {tab === 'expenses' && (
+                <section>
+                    {data.expenses.length > 0 && (
+                        <div className="filter-bar">
+                            <div className="search">
+                                <Search size={16} />
+                                <input className="input" placeholder="Search expenses" value={query} onChange={e => setQuery(e.target.value)} />
+                                {query && <button className="icon-btn" onClick={() => setQuery('')} aria-label="Clear"><X size={14} /></button>}
+                            </div>
+                            {presentCats.length > 1 && (
+                                <div className="chip-scroll">
+                                    <button className={`cat-chip ${catFilter === 'all' ? 'active' : ''}`} onClick={() => setCatFilter('all')}>All</button>
+                                    {presentCats.map(c => (
+                                        <button key={c.key} className={`cat-chip ${catFilter === c.key ? 'active' : ''}`} style={{ ['--cat' as string]: c.color }} onClick={() => setCatFilter(c.key)}>
+                                            <c.Icon size={13} /> {c.label}
+                                        </button>
+                                    ))}
+                                </div>
+                            )}
+                        </div>
+                    )}
+
+                    {data.expenses.length === 0 ? (
+                        <div className="empty-cute">
+                            <div className="emoji">🏔️</div>
+                            <h3>No expenses yet</h3>
+                            <p>Add the first one — taxis, momos, hotel, permits.<br />Pay in NPR? Pick NPR and it converts at the fixed 1.6 rate.</p>
+                            <button className="btn btn-primary" style={{ marginTop: 'var(--space-4)' }} onClick={openAdd}><Plus size={18} /> Add expense</button>
+                        </div>
+                    ) : days.length === 0 ? (
+                        <div className="empty-cute"><div className="emoji">🔍</div><h3>Nothing matches</h3></div>
+                    ) : days.map(({ day, items, total }) => (
+                        <div key={day} className="day-group">
+                            <div className="day-head">
+                                <span>{dayLabel(day)}</span>
+                                {total > 0 && <span>{fmt(total)}</span>}
+                            </div>
+                            <div className="card list-card">
+                                {items.map(e => {
+                                    const Icon = catIcon(e.category);
+                                    const mine = data.splitsByExpense.get(e.id)?.find(s => s.user_id === me)?.amount_owed || 0;
+                                    const lent = e.paid_by === me ? Number(e.amount) - mine : 0;
+                                    if (e.is_settlement) {
+                                        const to = data.splitsByExpense.get(e.id)?.[0]?.user_id;
+                                        return (
+                                            <div key={e.id} className="exp-row exp-row--payment">
+                                                <div className="exp-icon" style={{ ['--cat' as string]: 'var(--color-success)' }}><HandCoins size={18} /></div>
+                                                <div className="exp-main">
+                                                    <div className="exp-title">{nameOf(e.paid_by)} paid {to ? nameOf(to) : 'someone'}</div>
+                                                    <div className="exp-sub">{e.settle_method ? e.settle_method.toUpperCase() : 'Payment'}{e.notes ? ` · ${e.notes}` : ''}{e.pending ? ' · waiting to sync' : ''}</div>
+                                                </div>
+                                                <div className="exp-amt">{fmt(Number(e.amount))}</div>
+                                                <button className="icon-btn" onClick={() => setToDelete(e)} aria-label="Remove payment" title="Remove payment"><Undo2 size={15} /></button>
+                                            </div>
+                                        );
+                                    }
+                                    return (
+                                        <div key={e.id} className="exp-row" onClick={() => (e.pending ? setToDelete(e) : openEdit(e))} role="button" tabIndex={0}
+                                            onKeyDown={ev => { if (ev.key === 'Enter' && !e.pending) openEdit(e); }}>
+                                            <div className="exp-icon" style={{ ['--cat' as string]: catColor(e.category) }}><Icon size={18} /></div>
+                                            <div className="exp-main">
+                                                <div className="exp-title">{e.description}</div>
+                                                <div className="exp-sub">
+                                                    {nameOf(e.paid_by)} paid
+                                                    {e.currency && e.currency !== 'INR' && e.original_amount ? ` ${fmtCurrency(Number(e.original_amount), e.currency)}` : ''}
+                                                    {e.pending && <span className="chip chip--warn">waiting to sync</span>}
+                                                    {bundle.commentCounts[e.id] ? ` · 💬 ${bundle.commentCounts[e.id]}` : ''}
+                                                    {e.notes && !e.pending ? ` · ${e.notes}` : ''}
+                                                </div>
+                                            </div>
+                                            <div className="exp-right">
+                                                <div className="exp-amt">{fmt(Number(e.amount))}</div>
+                                                <div className={`exp-you ${lent > 0.004 ? 'pos' : mine > 0 && e.paid_by !== me ? 'neg' : ''}`}>
+                                                    {lent > 0.004 ? `you lent ${fmt(lent)}` : mine > 0 && e.paid_by !== me ? `you owe ${fmt(mine)}` : mine === 0 && e.paid_by !== me ? 'not involved' : 'your own'}
+                                                </div>
+                                            </div>
+                                            <div className="exp-actions" onClick={ev => ev.stopPropagation()}>
+                                                {!e.pending && (
+                                                    <button className="icon-btn" onClick={() => openComments(e)} aria-label="Comments" title="Comments">
+                                                        <MessageCircle size={15} />{bundle.commentCounts[e.id] ? <span className="badge">{bundle.commentCounts[e.id]}</span> : null}
+                                                    </button>
+                                                )}
+                                                {!e.pending && <button className="icon-btn hide-sm" onClick={() => openEdit(e)} aria-label="Edit" title="Edit"><Edit2 size={15} /></button>}
+                                                <button className="icon-btn danger" onClick={() => setToDelete(e)} aria-label="Delete" title="Delete"><Trash2 size={15} /></button>
+                                            </div>
                                         </div>
-                                        <div style={{ background: mine ? 'var(--color-primary)' : 'var(--color-surface-hover)', color: mine ? '#fff' : 'var(--color-text-main)', padding: '8px 12px', borderRadius: 'var(--radius-md)', fontSize: '0.9rem', maxWidth: '85%', wordBreak: 'break-word' }}>
-                                            {c.body}
+                                    );
+                                })}
+                            </div>
+                        </div>
+                    ))}
+                </section>
+            )}
+
+            {/* ── BALANCES ── */}
+            {tab === 'balances' && (
+                <section className="stack">
+                    <div className="card">
+                        <h2 className="card-title">Suggested payments</h2>
+                        <p className="card-sub">The fewest payments that square everyone up.</p>
+                        {data.transfers.length === 0 ? (
+                            <div className="all-square">🎉 Everyone is settled up.</div>
+                        ) : data.transfers.map((t, i) => (
+                            <div key={i} className="transfer">
+                                <Avatar name={byId.get(t.from)?.full_name} id={t.from} size={32} />
+                                <div className="transfer__text">
+                                    <b>{nameOf(t.from)}</b> <span className="muted">{t.from === me ? 'pay' : 'pays'}</span> <b>{t.to === me ? 'you' : nameOf(t.to)}</b>
+                                    <div className="transfer__amt">{fmt(t.amount)}</div>
+                                </div>
+                                <ArrowRight size={16} className="muted hide-sm" />
+                                <Avatar name={byId.get(t.to)?.full_name} id={t.to} size={32} />
+                                <button className="btn btn-secondary btn-sm" onClick={() => { setSettlePreset(t); setSettleOpen(true); }}>Record</button>
+                            </div>
+                        ))}
+                    </div>
+
+                    <div className="card">
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                            <h2 className="card-title">Members</h2>
+                            <div style={{ display: 'flex', gap: 6 }}>
+                                {group.created_by === me && <button className="btn btn-secondary btn-sm" onClick={() => setAddMemberOpen(true)}><UserPlus size={15} /> Add</button>}
+                                <button className="btn btn-secondary btn-sm" onClick={invite}><Link2 size={15} /> Invite link</button>
+                            </div>
+                        </div>
+                        <div className="member-list">
+                            {members.map(m => {
+                                const b = data.balances[m.id] || 0;
+                                return (
+                                    <div key={m.id} className="member-row">
+                                        <Avatar name={m.full_name || m.email} id={m.id} size={36} />
+                                        <div className="exp-main">
+                                            <div className="exp-title">{m.full_name || m.email}{m.id === me ? ' (you)' : ''}</div>
+                                            <div className="exp-sub">paid {fmt(data.stats[m.id]?.paid || 0)} · share {fmt(data.stats[m.id]?.share || 0)}</div>
+                                        </div>
+                                        <div className={`bal ${b > 0.004 ? 'pos' : b < -0.004 ? 'neg' : ''}`}>
+                                            {Math.abs(b) < 0.005 ? 'settled' : `${b > 0 ? 'gets back' : 'owes'} ${fmt(Math.abs(b))}`}
                                         </div>
                                     </div>
                                 );
                             })}
                         </div>
-
-                        <form onSubmit={e => { e.preventDefault(); postComment(); }} style={{ display: 'flex', gap: 'var(--space-2)' }}>
-                            <input type="text" className="input" placeholder="Add a comment…" value={commentBody} onChange={e => setCommentBody(e.target.value)} autoFocus style={{ flex: 1 }} />
-                            <button type="submit" className="btn btn-primary" disabled={commentSubmitting || !commentBody.trim()}>{commentSubmitting ? '…' : 'Send'}</button>
-                        </form>
                     </div>
-                </div>
-            )}
 
-            <Link to="/groups" style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--space-2)', color: 'var(--color-text-muted)', marginBottom: 'var(--space-4)' }}>
-                <ArrowLeft size={16} /> Back to Groups
-            </Link>
-
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 'var(--space-6)', flexWrap: 'wrap', gap: 'var(--space-3)' }}>
-                <h1 className="text-title" style={{ marginRight: 'auto' }}>{group.name}</h1>
-                <div style={{ display: 'flex', gap: 'var(--space-2)', flexWrap: 'wrap' }}>
-                    <button className="btn btn-secondary" onClick={notifyMembers} disabled={notifying} title="Email friends to review the expenses">
-                        <Mail size={18} />
-                        {notifying ? 'Sending…' : 'Email group'}
-                    </button>
-                    {group.created_by === user?.id && (
-                        <button className="btn btn-secondary" onClick={() => setShowAddMember(true)}>
-                            <UserPlus size={18} />
-                            Add member
-                        </button>
-                    )}
-                    <button className="btn btn-primary" onClick={() => {
-                        setEditingExpenseId(null);
-                        setExpenseAmount('');
-                        setExpenseDesc('');
-                        setExpensePaidBy(user?.id || '');
-                        setExpenseCategory('general');
-                        setExpenseDate(todayStr());
-                        setExpenseNotes('');
-                        setSplitType('equal');
-                        setSplitValues({});
-                        setShowAddExpense(true);
-                    }}>
-                        <Plus size={18} />
-                        Add expense
-                    </button>
-                </div>
-            </div>
-
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: 'var(--space-6)' }}>
-                {/* Left Column: Expenses */}
-                <div>
-                    <h2 className="text-title" style={{ fontSize: '1.25rem', marginBottom: 'var(--space-4)' }}>Expenses</h2>
-
-                    {showAddExpense && (
-                        <div className="card animate-fade-in" style={{ marginBottom: 'var(--space-4)' }}>
-                            <h3 style={{ marginBottom: 'var(--space-4)' }}>{editingExpenseId ? 'Edit Expense' : 'Add New Expense'}</h3>
-                            <form onSubmit={handleAddExpense} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-4)' }}>
-                                <div>
-                                    <label style={{ display: 'block', marginBottom: 'var(--space-1)' }}>Description</label>
-                                    <input type="text" className="input" placeholder="e.g. Dinner at Mario's" value={expenseDesc} onChange={e => setExpenseDesc(e.target.value)} autoFocus required />
-                                </div>
-                                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 'var(--space-3)' }}>
-                                    <div>
-                                        <label style={{ display: 'block', marginBottom: 'var(--space-1)' }}>Amount</label>
-                                        <input type="number" className="input" placeholder="0.00" step="0.01" min="0" value={expenseAmount} onChange={e => setExpenseAmount(e.target.value)} required />
+                    {payments.length > 0 && (
+                        <div className="card">
+                            <h2 className="card-title">Payments recorded</h2>
+                            {payments.map(p => {
+                                const to = data.splitsByExpense.get(p.id)?.[0]?.user_id;
+                                return (
+                                    <div key={p.id} className="member-row">
+                                        <div className="exp-icon" style={{ ['--cat' as string]: 'var(--color-success)' }}><HandCoins size={16} /></div>
+                                        <div className="exp-main">
+                                            <div className="exp-title">{nameOf(p.paid_by)} → {to ? nameOf(to) : '?'}</div>
+                                            <div className="exp-sub">{dayLabel(expDay(p))}{p.settle_method ? ` · ${p.settle_method.toUpperCase()}` : ''}{p.notes ? ` · ${p.notes}` : ''}</div>
+                                        </div>
+                                        <div className="exp-amt">{fmt(Number(p.amount))}</div>
+                                        <button className="icon-btn" onClick={() => setToDelete(p)} aria-label="Undo payment" title="Undo"><Undo2 size={15} /></button>
                                     </div>
-                                    <div>
-                                        <label style={{ display: 'block', marginBottom: 'var(--space-1)' }}>Date</label>
-                                        <input type="date" className="input" value={expenseDate} onChange={e => setExpenseDate(e.target.value)} />
-                                    </div>
-                                </div>
-
-                                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 'var(--space-3)' }}>
-                                    <div>
-                                        <label style={{ display: 'block', marginBottom: 'var(--space-1)' }}>Paid by</label>
-                                        <select className="input" value={expensePaidBy} onChange={e => setExpensePaidBy(e.target.value)}>
-                                            {members.map(m => (
-                                                <option key={m.id} value={m.id}>
-                                                    {m.id === user?.id ? `${m.full_name || m.email} (You)` : (m.full_name || m.email)}
-                                                </option>
-                                            ))}
-                                        </select>
-                                    </div>
-                                    <div>
-                                        <label style={{ display: 'block', marginBottom: 'var(--space-1)' }}>Category</label>
-                                        <select className="input" value={expenseCategory} onChange={e => setExpenseCategory(e.target.value)}>
-                                            {CATEGORIES.map(c => <option key={c.key} value={c.key}>{c.label}</option>)}
-                                        </select>
-                                    </div>
-                                </div>
-
-                                <div>
-                                    <label style={{ display: 'block', marginBottom: 'var(--space-1)' }}>Split</label>
-                                    {/* split-type selector */}
-                                    <div style={{ display: 'flex', gap: 4, background: 'var(--color-surface-hover)', borderRadius: 'var(--radius-md)', padding: 4, marginBottom: 'var(--space-2)' }}>
-                                        {([['equal', 'Equally'], ['exact', 'Exact ₹'], ['percent', '%'], ['shares', 'Shares']] as [SplitType, string][]).map(([t, label]) => (
-                                            <button key={t} type="button"
-                                                onClick={() => setSplitType(t)}
-                                                style={{
-                                                    flex: 1, padding: '6px 4px', fontSize: '0.8rem', borderRadius: 'var(--radius-sm)',
-                                                    fontWeight: splitType === t ? 600 : 500,
-                                                    background: splitType === t ? 'var(--color-surface)' : 'transparent',
-                                                    color: splitType === t ? 'var(--color-primary)' : 'var(--color-text-muted)',
-                                                    boxShadow: splitType === t ? 'var(--shadow-sm)' : 'none',
-                                                }}>{label}</button>
-                                        ))}
-                                    </div>
-                                    <div style={{ maxHeight: 170, overflowY: 'auto', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-sm)', padding: 'var(--space-2)', display: 'flex', flexDirection: 'column', gap: 'var(--space-1)' }}>
-                                        <div style={{ fontSize: '0.8rem', color: 'var(--color-primary)', cursor: 'pointer', marginBottom: 'var(--space-1)' }} onClick={() => setSelectedMemberIds(new Set(members.map(m => m.id)))}>Select all</div>
-                                        {members.map(m => {
-                                            const on = selectedMemberIds.has(m.id);
-                                            return (
-                                                <div key={m.id} style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)', fontSize: '0.9rem' }}>
-                                                    <label style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)', cursor: 'pointer', flex: 1, minWidth: 0 }}>
-                                                        <input type="checkbox" checked={on} onChange={() => toggleMemberSelection(m.id)} style={{ accentColor: 'var(--color-primary)' }} />
-                                                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{m.id === user?.id ? 'You' : (m.full_name || m.email)}</span>
-                                                    </label>
-                                                    {on && splitType !== 'equal' && (
-                                                        <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                                                            {splitType === 'exact' && <span style={{ color: 'var(--color-text-muted)' }}>₹</span>}
-                                                            <input type="number" step={splitType === 'shares' ? '1' : '0.01'} min="0"
-                                                                value={splitValues[m.id] ?? ''} onChange={e => setSplitValues(s => ({ ...s, [m.id]: e.target.value }))}
-                                                                placeholder={splitType === 'shares' ? '1' : '0'}
-                                                                style={{ width: 70, padding: '5px 8px', textAlign: 'right', background: 'var(--color-surface)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-sm)', color: 'var(--color-text-main)' }} />
-                                                            {splitType === 'percent' && <span style={{ color: 'var(--color-text-muted)' }}>%</span>}
-                                                        </div>
-                                                    )}
-                                                </div>
-                                            );
-                                        })}
-                                    </div>
-                                    {/* live summary / validation */}
-                                    {(() => {
-                                        const amt = parseFloat(expenseAmount || '0');
-                                        const sel = members.filter(m => selectedMemberIds.has(m.id));
-                                        const sum = sumValues(sel.map(m => splitValues[m.id]));
-                                        if (splitType === 'equal') return <div style={{ fontSize: '0.8rem', color: 'var(--color-text-muted)', marginTop: 6 }}>Split equally between {sel.length} — ₹{(amt / (sel.length || 1)).toFixed(2)} each</div>;
-                                        const target = splitType === 'exact' ? amt : splitType === 'percent' ? 100 : sum;
-                                        const ok = splitType === 'shares' ? sum > 0 : Math.abs(sum - target) < 0.01;
-                                        const fmt = (v: number) => splitType === 'percent' ? `${(+v.toFixed(2))}%` : `₹${v.toFixed(2)}`;
-                                        return <div style={{ fontSize: '0.8rem', marginTop: 6, color: ok ? 'var(--color-accent)' : 'var(--color-danger)' }}>
-                                            {splitType === 'shares' ? `${sum} shares total` : `${fmt(sum)} of ${fmt(target)}`}
-                                            {ok ? ' ✓' : (splitType !== 'shares' ? ` — ${fmt(Math.abs(sum - target))} ${sum > target ? 'over' : 'left'}` : '')}
-                                        </div>;
-                                    })()}
-                                </div>
-
-                                <div>
-                                    <label style={{ display: 'block', marginBottom: 'var(--space-1)' }}>Notes <span style={{ color: 'var(--color-text-muted)', fontWeight: 400 }}>(optional)</span></label>
-                                    <input type="text" className="input" placeholder="Anything to remember…" value={expenseNotes} onChange={e => setExpenseNotes(e.target.value)} />
-                                </div>
-                                <div style={{ display: 'flex', gap: 'var(--space-2)', marginTop: 'var(--space-2)' }}>
-                                    <button type="submit" className="btn btn-primary" disabled={submitting}>Save</button>
-                                    <button type="button" className="btn btn-secondary" onClick={() => { setShowAddExpense(false); setEditingExpenseId(null); setExpenseAmount(''); setExpenseDesc(''); }}>Cancel</button>
-                                </div>
-                            </form>
+                                );
+                            })}
                         </div>
                     )}
+                </section>
+            )}
 
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-3)' }}>
-                        {visibleExpenses.map(expense => (
-                            <div key={expense.id} className="card" style={{ padding: 'var(--space-4)', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                                <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-4)', minWidth: 0 }}>
-                                    <div style={{ width: 40, height: 40, flexShrink: 0, borderRadius: 'var(--radius-md)', background: 'var(--color-primary-light)', color: 'var(--color-primary)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                                        {(() => { const Icon = catIcon(expense.category); return <Icon size={20} />; })()}
-                                    </div>
-                                    <div style={{ minWidth: 0 }}>
-                                        <div style={{ fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{expense.description}</div>
-                                        <div style={{ fontSize: '0.875rem', color: 'var(--color-text-muted)' }}>
-                                            Paid by <span style={{ color: 'var(--color-text-main)' }}>{(expense as any).profiles?.full_name || 'Unknown'}</span>
-                                        </div>
-                                        {expense.notes && <div style={{ fontSize: '0.8rem', color: 'var(--color-text-muted)', fontStyle: 'italic', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>“{expense.notes}”</div>}
-                                    </div>
-                                </div>
-                                <div style={{ textAlign: 'right', display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 'var(--space-1)', flexShrink: 0 }}>
-                                    <div style={{ fontWeight: 700, fontSize: '1.25rem' }}>{money(expense.amount)}</div>
-                                    <div style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)' }}>
-                                        {new Date((expense.expense_date || expense.created_at) + (expense.expense_date ? 'T00:00:00' : '')).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}
-                                    </div>
-
-                                    {members.some(m => m.id === user?.id) && (
-                                        <div style={{ display: 'flex', gap: 'var(--space-2)', marginTop: 'var(--space-1)', alignItems: 'center' }}>
-                                            <button
-                                                onClick={() => openComments(expense)}
-                                                style={{ color: 'var(--color-text-muted)', padding: '4px', display: 'flex', alignItems: 'center', gap: 2 }}
-                                                title="Comments"
-                                            >
-                                                <MessageCircle size={14} />
-                                                {commentCounts[expense.id] ? <span style={{ fontSize: '0.7rem' }}>{commentCounts[expense.id]}</span> : null}
-                                            </button>
-                                            <button
-                                                onClick={() => handleEditExpense(expense)}
-                                                style={{ color: 'var(--color-text-muted)', padding: '4px' }}
-                                                title="Edit"
-                                            >
-                                                <Edit2 size={14} />
-                                            </button>
-                                            <button
-                                                onClick={() => setExpenseToDelete(expense)}
-                                                style={{ color: 'var(--color-danger)', padding: '4px' }}
-                                                title="Delete"
-                                            >
-                                                <Trash2 size={14} />
-                                            </button>
-                                        </div>
-                                    )}
-                                </div>
+            {/* ── INSIGHTS ── */}
+            {tab === 'insights' && (
+                <section className="stack">
+                    {data.real.length === 0 ? (
+                        <div className="empty-cute"><div className="emoji">📊</div><h3>No spending yet</h3><p>Charts show up once you add expenses.</p></div>
+                    ) : (
+                        <>
+                            <div className="kpis">
+                                <div className="card kpi"><div className="stat-label">Total spent</div><div className="stat-mid">{fmt(data.total)}</div></div>
+                                <div className="card kpi"><div className="stat-label">Per person (avg)</div><div className="stat-mid">{fmt(data.total / Math.max(1, members.length))}</div></div>
+                                <div className="card kpi"><div className="stat-label">Per day (avg)</div><div className="stat-mid">{fmt(data.total / Math.max(1, dayTotals.length))}</div></div>
+                                <div className="card kpi"><div className="stat-label">Expenses</div><div className="stat-mid">{data.real.length}</div></div>
                             </div>
-                        ))}
-                        {visibleExpenses.length === 0 && !showAddExpense && (
-                            <div style={{ textAlign: 'center', padding: 'var(--space-8)', color: 'var(--color-text-muted)', border: '1px dashed var(--color-border)', borderRadius: 'var(--radius-lg)' }}>
-                                <div style={{ fontSize: '2rem' }}>🍕</div>
-                                No expenses yet — add the first one!
+
+                            <div className="card">
+                                <h2 className="card-title">By category</h2>
+                                {catTotals.map(c => (
+                                    <div key={c.key} className="bar-row">
+                                        <div className="bar-row__label"><c.Icon size={14} style={{ color: c.color }} /> {c.label}</div>
+                                        <div className="bar-track"><div className="bar-fill" style={{ width: `${(c.total / maxCat) * 100}%`, background: c.color }} /></div>
+                                        <div className="bar-row__val">{fmt(c.total)} <span className="muted">{Math.round((c.total / data.total) * 100)}%</span></div>
+                                    </div>
+                                ))}
                             </div>
-                        )}
-                    </div>
-                </div>
 
-                {/* Right Column (Becomes Below on Mobile): Members & Suggested Settlements */}
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-6)' }}>
-
-                    {/* Suggested Settlements Block */}
-                    <div className="card" style={{ border: '2px solid var(--color-primary-light)' }}>
-                        <h2 className="text-title" style={{ fontSize: '1.1rem', marginBottom: 'var(--space-4)', color: 'var(--color-primary)' }}>Suggested Settlements</h2>
-
-                        {debts.length === 0 ? (
-                            <div style={{ fontSize: '0.9rem', color: 'var(--color-text-muted)' }}>🎉 All settled up — everyone's square!</div>
-                        ) : (
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-3)' }}>
-                                {debts.map((debt, i) => {
-                                    const isMyDebt = debt.fromUser.id === user?.id;
-                                    const iAmOwed = debt.toUser.id === user?.id;
+                            <div className="card">
+                                <h2 className="card-title">Who spent what</h2>
+                                <p className="card-sub">Share = what each person consumed. Paid = what they paid out of pocket.</p>
+                                {members.map(m => {
+                                    const s = data.stats[m.id] || { paid: 0, share: 0 };
                                     return (
-                                        <div key={i} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 'var(--space-2)', fontSize: '0.9rem', flexWrap: 'wrap' }}>
-                                            <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)', flexWrap: 'wrap' }}>
-                                                <div style={{ fontWeight: 600 }}>{isMyDebt ? 'You' : (debt.fromUser.full_name || 'Unknown')}</div>
-                                                <div style={{ color: 'var(--color-text-muted)' }}>{isMyDebt ? 'pay' : 'pays'}</div>
-                                                <div style={{ fontWeight: 600 }}>{iAmOwed ? 'you' : (debt.toUser.full_name || 'Unknown')}</div>
-                                                <ArrowRight size={16} color="var(--color-primary)" />
-                                                <div style={{ fontWeight: 700, color: 'var(--color-text-main)' }}>{money(debt.amount)}</div>
-                                            </div>
-                                            {isMyDebt && (
-                                                <button
-                                                    className="btn btn-secondary"
-                                                    style={{ padding: '4px 12px', fontSize: '0.8rem' }}
-                                                    disabled={settlingTo === debt.toUser.id}
-                                                    onClick={() => { setSettleDebt(debt); setSettleAmount(debt.amount.toFixed(2)); setSettleMethod('upi'); setSettleNote(''); }}
-                                                >
-                                                    {settlingTo === debt.toUser.id ? 'Settling…' : 'Settle up'}
-                                                </button>
-                                            )}
+                                        <div key={m.id} className="bar-row">
+                                            <div className="bar-row__label"><Avatar name={m.full_name || m.email} id={m.id} size={20} /> {nameOf(m.id)}</div>
+                                            <div className="bar-track"><div className="bar-fill" style={{ width: `${(s.share / Math.max(1, ...Object.values(data.stats).map(x => x.share))) * 100}%` }} /></div>
+                                            <div className="bar-row__val">{fmt(s.share)} <span className="muted">paid {fmt(s.paid)}</span></div>
                                         </div>
                                     );
                                 })}
                             </div>
-                        )}
-                    </div>
 
-                    {/* Members Block */}
-                    <div className="card">
-                        <h2 className="text-title" style={{ fontSize: '1.1rem', marginBottom: 'var(--space-4)' }}>Members ({members.length})</h2>
-
-                        {showAddMember && (
-                            <div style={{ marginBottom: 'var(--space-4)', position: 'relative' }}>
-                                <div style={{ display: 'flex', gap: 'var(--space-2)' }}>
-                                    <input
-                                        type="text"
-                                        className="input"
-                                        placeholder="Search name or email..."
-                                        value={newMemberEmail}
-                                        onChange={e => {
-                                            setNewMemberEmail(e.target.value);
-                                            searchUsers(e.target.value);
-                                        }}
-                                        autoFocus
-                                    />
-                                    <button type="button" className="btn btn-secondary" onClick={() => { setShowAddMember(false); setSearchResults([]); setNewMemberEmail(''); }}>Cancel</button>
-                                </div>
-
-                                {searchResults.length > 0 && (
-                                    <div className="card" style={{
-                                        position: 'absolute',
-                                        top: '100%',
-                                        left: 0,
-                                        right: 0,
-                                        zIndex: 50,
-                                        marginTop: 'var(--space-2)',
-                                        maxHeight: '200px',
-                                        overflowY: 'auto',
-                                        boxShadow: 'var(--shadow-lg)',
-                                        border: '1px solid var(--color-border)',
-                                        backgroundColor: 'var(--color-surface-hover)',
-                                        padding: 0
-                                    }}>
-                                        {searchResults.map(user => (
-                                            <div
-                                                key={user.id}
-                                                onClick={() => addMemberToGroup(user)}
-                                                style={{
-                                                    padding: 'var(--space-3)',
-                                                    cursor: 'pointer',
-                                                    borderBottom: '1px solid var(--color-border)',
-                                                    display: 'flex', alignItems: 'center', gap: 'var(--space-2)'
-                                                }}
-                                                onMouseEnter={(e) => e.currentTarget.style.backgroundColor = 'var(--color-surface-hover)'}
-                                                onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'transparent'}
-                                            >
-                                                <div style={{ width: 24, height: 24, borderRadius: 'var(--radius-full)', background: 'var(--color-primary)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'white', fontSize: '0.7rem' }}>
-                                                    {user.full_name?.charAt(0) || user.email?.charAt(0) || '?'}
-                                                </div>
-                                                <div>
-                                                    <div style={{ fontSize: '0.9rem', fontWeight: 500, color: 'var(--color-text-main)' }}>{user.full_name}</div>
-                                                    <div style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)' }}>{user.email}</div>
-                                                </div>
+                            {dayTotals.length > 1 && (
+                                <div className="card">
+                                    <h2 className="card-title">By day</h2>
+                                    <div className="day-chart" role="img" aria-label="Spending per day">
+                                        {dayTotals.map(d => (
+                                            <div key={d.d} className="day-chart__col" title={`${dayLabel(d.d)}: ${fmt(d.total)}`}>
+                                                <div className="day-chart__bar" style={{ height: `${Math.max(4, (d.total / maxDay) * 100)}%` }} />
+                                                <div className="day-chart__lbl">{new Date(d.d + 'T00:00:00').getDate()}</div>
                                             </div>
                                         ))}
                                     </div>
-                                )}
-                            </div>
-                        )}
+                                </div>
+                            )}
+                            <div className="hint" style={{ textAlign: 'center' }}>Categories: {catTotals.map(c => catLabel(c.key)).join(' · ')}</div>
+                        </>
+                    )}
+                </section>
+            )}
 
-                        <ul style={{ listStyle: 'none', display: 'flex', flexDirection: 'column', gap: 'var(--space-2)' }}>
-                            {members.map(member => (
-                                <li key={member.id} style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)' }}>
-                                    <div style={{ width: 32, height: 32, borderRadius: 'var(--radius-full)', background: 'var(--color-primary)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'white', fontSize: '0.8rem' }}>
-                                        {member.full_name?.charAt(0) || member.email?.charAt(0) || '?'}
-                                    </div>
-                                    <div style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                                        <div style={{ fontSize: '0.9rem', fontWeight: 500 }}>{member.full_name || 'No Name'}</div>
-                                        <div style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)' }}>{member.email}</div>
-                                    </div>
-                                </li>
-                            ))}
-                        </ul>
-                    </div>
+            {/* Floating add button (phones) */}
+            <button className="fab" onClick={openAdd} aria-label="Add expense"><Plus size={26} /></button>
+
+            <ExpenseForm open={formOpen} onClose={() => setFormOpen(false)} groupId={group.id} members={members} meId={me}
+                editing={editing} editingSplits={editing ? data.splitsByExpense.get(editing.id) || [] : []}
+                onSaved={r => afterSave(r, editing ? 'Updated' : 'Added')}
+                onDelete={() => { const e = editing; setFormOpen(false); if (e) setToDelete(e); }}
+                onComments={() => { const e = editing; setFormOpen(false); if (e) openComments(e); }} />
+
+            <SettleSheet open={settleOpen} onClose={() => setSettleOpen(false)} groupId={group.id} members={members} meId={me}
+                preset={settlePreset} onSaved={q => afterSave(q ? 'queued' : 'saved', 'Payment recorded')} />
+
+            <Sheet open={addMemberOpen} onClose={() => setAddMemberOpen(false)} title="Add someone"
+                subtitle="Search people who already have a FairShare account. Not signed up yet? Send them an invite link.">
+                <div className="form-stack">
+                    <input className="input" placeholder="Name or email" value={memberQuery} onChange={e => searchUsers(e.target.value)} autoFocus />
+                    {memberResults.map(p => (
+                        <button key={p.id} className="member-row member-row--btn" onClick={() => addMember(p)}>
+                            <Avatar name={p.full_name || p.email} id={p.id} size={32} />
+                            <div className="exp-main" style={{ textAlign: 'left' }}>
+                                <div className="exp-title">{p.full_name || 'No name'}</div>
+                                <div className="exp-sub">{p.email}</div>
+                            </div>
+                            <Plus size={18} />
+                        </button>
+                    ))}
+                    {memberQuery.length >= 2 && memberResults.length === 0 && <div className="hint">No one found.</div>}
+                    <button className="btn btn-secondary" onClick={() => { setAddMemberOpen(false); invite(); }}><Link2 size={16} /> Share an invite link instead</button>
                 </div>
-            </div>
+            </Sheet>
+
+            <Sheet open={!!commentExpense} onClose={() => setCommentExpense(null)} title={commentExpense?.description || ''}
+                subtitle={commentExpense ? `${fmt(Number(commentExpense.amount))} · comments` : ''}
+                footer={
+                    <form onSubmit={e => { e.preventDefault(); postComment(); }} style={{ display: 'flex', gap: 8 }}>
+                        <input className="input" placeholder="Add a comment…" value={commentBody} onChange={e => setCommentBody(e.target.value)} style={{ flex: 1 }} />
+                        <button type="submit" className="btn btn-primary" disabled={commentSubmitting || !commentBody.trim()}>Send</button>
+                    </form>
+                }>
+                <div className="comments">
+                    {commentsLoading ? <div className="hint">Loading…</div>
+                        : comments.length === 0 ? <div className="hint" style={{ textAlign: 'center', padding: '24px 0' }}>💬 No comments yet.</div>
+                        : comments.map(c => {
+                            const mine = c.user_id === me;
+                            return (
+                                <div key={c.id} className={`bubble-wrap ${mine ? 'mine' : ''}`}>
+                                    <div className="bubble-meta">{mine ? 'You' : first(c.profiles?.full_name)} · {new Date(c.created_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}</div>
+                                    <div className="bubble">{c.body}</div>
+                                </div>
+                            );
+                        })}
+                </div>
+            </Sheet>
         </div>
     );
 }

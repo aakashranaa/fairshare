@@ -1,5 +1,5 @@
 import React from 'react';
-import { Routes, Route, Navigate } from 'react-router-dom';
+import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { Layout } from './components/Layout';
 import { Auth } from './pages/Auth';
 import { Dashboard } from './pages/Dashboard';
@@ -7,17 +7,17 @@ import { Groups } from './pages/Groups';
 import { GroupDetail } from './pages/GroupDetail';
 import { Expenses } from './pages/Expenses';
 import { Activity } from './pages/Activity';
+import { Join } from './pages/Join';
 import { useAuth } from './context/AuthContext';
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { session, loading } = useAuth();
-
-  if (loading) return null; // Or a spinner
-
+  const location = useLocation();
+  if (loading) return null;
   if (!session) {
-    return <Navigate to="/auth" replace />;
+    const next = location.pathname + location.search;
+    return <Navigate to={next && next !== '/' ? `/auth?next=${encodeURIComponent(next)}` : '/auth'} replace />;
   }
-
   return children;
 }
 
@@ -25,6 +25,7 @@ function App() {
   return (
     <Routes>
       <Route path="/auth" element={<Auth />} />
+      <Route path="/join/:token" element={<Join />} />
 
       <Route path="/" element={
         <ProtectedRoute>
@@ -37,6 +38,7 @@ function App() {
         <Route path="expenses" element={<Expenses />} />
         <Route path="activity" element={<Activity />} />
       </Route>
+      <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
   );
 }

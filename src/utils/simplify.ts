@@ -1,10 +1,5 @@
 import type { Profile } from '../types';
-
-interface Transaction {
-    from: string; // Debtor ID
-    to: string; // Creditor ID
-    amount: number;
-}
+import { netBalances, type LedgerExpense, type LedgerSplit } from './balances';
 
 export interface SimplifiedDebt {
     fromUser: Profile;
@@ -12,88 +7,44 @@ export interface SimplifiedDebt {
     amount: number;
 }
 
+export interface Transfer { from: string; to: string; amount: number }
+
 /**
- * Calculates simplified debts using a greedy algorithm.
- * 1. Calculate net balance for each user.
- * 2. Separate into debtors (-) and creditors (+).
- * 3. Match largest debtor with largest creditor iteratively.
+ * Fewest-payments settle-up plan from net balances (INR). Greedy: repeatedly match
+ * the largest debtor with the largest creditor. Works in paise, so nothing is lost
+ * to floating-point rounding.
  */
-export function simplifyDebts(
-    expenses: { id: string; paid_by: string; amount: number }[],
-    splits: { expense_id: string; user_id: string; amount_owed: number }[],
-    groupMembers: Profile[]
-): SimplifiedDebt[] {
-    const balances: Record<string, number> = {};
-
-    // Initialize balances
-    groupMembers.forEach(m => {
-        balances[m.id] = 0;
-    });
-
-    // 1. Calculate Net Balances
-    // + Credit (Paid for others)
-    expenses.forEach(exp => {
-        balances[exp.paid_by] = (balances[exp.paid_by] || 0) + exp.amount;
-    });
-
-    // - Debit (Owe for share)
-    splits.forEach(split => {
-        balances[split.user_id] = (balances[split.user_id] || 0) - split.amount_owed;
-    });
-
-    // 2. Separate into Debtors and Creditors
-    const debtors: { id: string; amount: number }[] = [];
-    const creditors: { id: string; amount: number }[] = [];
-
+export function planTransfers(balances: Record<string, number>): Transfer[] {
+    const debtors: { id: string; p: number }[] = [];
+    const creditors: { id: string; p: number }[] = [];
     Object.entries(balances).forEach(([id, amount]) => {
-        // Round to avoid floating point dust
-        const val = Math.round(amount * 100) / 100;
-        if (val < -0.01) debtors.push({ id, amount: -val }); // Store debt as positive magnitude
-        if (val > 0.01) creditors.push({ id, amount: val });
+        const p = Math.round(amount * 100);
+        if (p < 0) debtors.push({ id, p: -p });
+        if (p > 0) creditors.push({ id, p });
     });
+    debtors.sort((a, b) => b.p - a.p);
+    creditors.sort((a, b) => b.p - a.p);
 
-    // 3. Greedy Matching
-    // Sort both by magnitude descending
-    debtors.sort((a, b) => b.amount - a.amount);
-    creditors.sort((a, b) => b.amount - a.amount);
-
-    const transactions: Transaction[] = [];
-
-    let i = 0; // debtor index
-    let j = 0; // creditor index
-
+    const out: Transfer[] = [];
+    let i = 0, j = 0;
     while (i < debtors.length && j < creditors.length) {
-        const debtor = debtors[i];
-        const creditor = creditors[j];
-
-        const amount = Math.min(debtor.amount, creditor.amount);
-
-        // Record transaction
-        if (amount > 0) {
-            transactions.push({
-                from: debtor.id,
-                to: creditor.id,
-                amount: Number(amount.toFixed(2))
-            });
-        }
-
-        // Adjust remaining
-        debtor.amount -= amount;
-        creditor.amount -= amount;
-
-        // Move pointers if settled (approx 0)
-        if (debtor.amount < 0.01) i++;
-        if (creditor.amount < 0.01) j++;
+        const amt = Math.min(debtors[i].p, creditors[j].p);
+        if (amt > 0) out.push({ from: debtors[i].id, to: creditors[j].id, amount: amt / 100 });
+        debtors[i].p -= amt;
+        creditors[j].p -= amt;
+        if (debtors[i].p === 0) i++;
+        if (creditors[j].p === 0) j++;
     }
+    return out;
+}
 
-    // 4. Map IDs back to Profile objects
-    const memberMap = new Map(groupMembers.map(m => [m.id, m]));
-
-    const result: SimplifiedDebt[] = transactions.map(t => ({
-        fromUser: memberMap.get(t.from) || { id: t.from, full_name: 'Unknown', email: null, avatar_url: null },
-        toUser: memberMap.get(t.to) || { id: t.to, full_name: 'Unknown', email: null, avatar_url: null },
-        amount: t.amount
+export function simplifyDebts(expenses: LedgerExpense[], splits: LedgerSplit[], groupMembers: Profile[]): SimplifiedDebt[] {
+    const bal = netBalances(expenses, splits, groupMembers.map(m => m.id));
+    const byId = new Map(groupMembers.map(m => [m.id, m]));
+    const unknown = (id: string): Profile => ({ id, full_name: 'Former member', email: null, avatar_url: null });
+    return planTransfers(bal).map(t => ({
+        fromUser: byId.get(t.from) || unknown(t.from),
+        toUser: byId.get(t.to) || unknown(t.to),
+        amount: t.amount,
     }));
-
-    return result;
 }

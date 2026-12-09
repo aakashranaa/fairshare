@@ -3,13 +3,31 @@ import { LayoutDashboard, Users, CreditCard, LogOut, Receipt, User, Moon, Sun } 
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../lib/theme';
 import { Logo } from './Logo';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { flushOutbox } from '../lib/groupData';
+import { useToast } from '../context/ToastContext';
 
 export function Layout() {
     const { user, signOut } = useAuth();
     const { theme, toggle } = useTheme();
     const location = useLocation();
     const [showProfileMenu, setShowProfileMenu] = useState(false);
+    const [online, setOnline] = useState(typeof navigator === 'undefined' ? true : navigator.onLine);
+    const toast = useToast();
+
+    // Sync expenses that were saved offline as soon as we're back online.
+    useEffect(() => {
+        const sync = async () => {
+            const n = await flushOutbox();
+            if (n > 0) toast.success(`Synced ${n} offline expense${n > 1 ? 's' : ''} ✓`);
+        };
+        const up = () => { setOnline(true); sync(); };
+        const down = () => setOnline(false);
+        window.addEventListener('online', up);
+        window.addEventListener('offline', down);
+        sync();
+        return () => { window.removeEventListener('online', up); window.removeEventListener('offline', down); };
+    }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
     const navItems = [
         { icon: LayoutDashboard, label: 'Dashboard', path: '/' },
@@ -25,6 +43,7 @@ export function Layout() {
                 <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)' }}>
                     <Logo size={28} />
                     <h1 className="text-title" style={{ fontSize: '1.2rem' }}>FairShare</h1>
+                    {!online && <span className="chip chip--warn">offline</span>}
                 </div>
                 <div style={{ position: 'relative' }}>
                     <button
@@ -61,7 +80,7 @@ export function Layout() {
 
                 <nav>
                     {navItems.map((item) => {
-                        const isActive = location.pathname === item.path;
+                        const isActive = item.path === '/' ? location.pathname === '/' : location.pathname.startsWith(item.path);
                         return (
                             <Link
                                 key={item.path}
